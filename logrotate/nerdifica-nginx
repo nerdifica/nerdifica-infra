@@ -1,0 +1,23 @@
+# nginx access/error logs of the Nerdifica stack (bind-mounted from the nginx
+# container into __INFRA_DIR__/logs/nginx).
+#
+# Installed by the deploy workflow as /etc/logrotate.d/nerdifica-nginx, with
+# __INFRA_DIR__ replaced by the real path. Rotates daily and deletes anything
+# older than 180 days, which is what the privacy policy promises ("logs de
+# acesso do servidor ... por até 6 (seis) meses").
+#
+# copytruncate: nginx keeps writing to the same file descriptor, so we copy
+# and truncate instead of moving the file (no signal to the container needed).
+__INFRA_DIR__/logs/nginx/*.log {
+    daily
+    rotate 180
+    maxage 180
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    dateext
+    dateformat -%Y%m%d
+    su root root
+}

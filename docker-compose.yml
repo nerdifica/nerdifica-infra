@@ -1,5 +1,15 @@
+# Cap each container's stdout/stderr log (Docker json-file) so it can't
+# fill the disk. Request logs that carry IPs go to ./logs/nginx instead,
+# which logrotate keeps for at most 180 days.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   api:
+    logging: *default-logging
     image: ghcr.io/nerdifica/nerdifica-api:latest
     restart: unless-stopped
     environment:
@@ -9,6 +19,7 @@ services:
       - "8000"
 
   site:
+    logging: *default-logging
     image: ghcr.io/nerdifica/nerdifica-site:latest
     restart: unless-stopped
     depends_on:
@@ -23,6 +34,7 @@ services:
   # or real. Without this, nginx fails its config load (missing
   # ssl_certificate file) and crash-loops under `restart: unless-stopped`.
   cert-init:
+    logging: *default-logging
     image: alpine/openssl
     entrypoint: >
       /bin/sh -c "
@@ -34,6 +46,7 @@ services:
       - ./certbot/conf:/etc/letsencrypt
 
   nginx:
+    logging: *default-logging
     image: nginx:1.27-alpine
     restart: unless-stopped
     ports:
@@ -49,6 +62,10 @@ services:
       - ./nginx:/etc/nginx/conf.d:ro
       - ./certbot/conf:/etc/letsencrypt:ro
       - ./certbot/www:/var/www/certbot:ro
+      # Access/error logs on the host, rotated by logrotate/nerdifica-nginx
+      # (installed by the deploy) and deleted after 180 days, as the privacy
+      # policy promises (server logs kept for up to 6 months).
+      - ./logs/nginx:/var/log/nginx/nerdifica
     depends_on:
       cert-init:
         condition: service_completed_successfully
@@ -80,6 +97,7 @@ services:
       exec nginx -g 'daemon off;'"
 
   certbot:
+    logging: *default-logging
     image: certbot/certbot
     restart: unless-stopped
     volumes:
