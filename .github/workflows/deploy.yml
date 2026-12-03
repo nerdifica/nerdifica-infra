@@ -28,6 +28,10 @@ jobs:
             else
               git clone https://github.com/nerdifica/nerdifica-infra.git .
             fi
+            mkdir -p logs/nginx
+            sed "s#__INFRA_DIR__#$(pwd)#g" logrotate/nerdifica-nginx | sudo -n tee /etc/logrotate.d/nerdifica-nginx > /dev/null
+            sudo -n chmod 0644 /etc/logrotate.d/nerdifica-nginx
+            sudo -n logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1 | grep -q 'rotating pattern: .*/logs/nginx/\*\.log'
             sudo -n docker compose pull
             sudo -n docker compose up -d
             sleep 40

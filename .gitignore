@@ -3,3 +3,5 @@ certbot/
 
 # Real secrets live only on the host; .env.example is the committed template
 .env
+# nginx access/error logs (rotated on the host by logrotate)
+logs/
