@@ -48,7 +48,7 @@ services:
       - /tmp:size=64m
     mem_limit: 256m
     environment:
-      # report-only (default) or enforce; read by the Nuxt server at runtime.
+      # report-only (default), enforce or off; read by the Nuxt server at runtime.
       NUXT_CSP_MODE: "${NUXT_CSP_MODE:-report-only}"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/pt-br').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
