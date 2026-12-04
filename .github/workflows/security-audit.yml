@@ -1,0 +1,121 @@
+name: Security audit
+
+# Weekly security checks. Findings are kept in one issue labelled
+# "security-audit" (opened on failure, commented while it stays red, closed
+# when the audit is green again). The repository is public: the issue only
+# names the failed checks and links the run, never host details.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Force the report to fail (tests the issue cycle)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: security-audit
+  cancel-in-progress: false
+
+jobs:
+  # Source of truth for what is actually running: asks the server itself.
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Same secrets as the deploy job, but this is not a deployment.
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+      summary: ${{ steps.eval.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit over SSH (pinned host key)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          run_audit() {
+            timeout 15m ssh -i ~/.ssh/deploy_key -o HostKeyAlias=nerdifica-prod \
+              -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 \
+              "deploy@$DEPLOY_HOST" audit > audit.txt
+          }
+          run_audit
+          # A deploy was running while we looked: wait for it and look once more.
+          if grep -qx 'DEPLOY_LOCK_BUSY=1' audit.txt; then
+            echo "deploy in progress on the server; retrying in 120 s"
+            sleep 120
+            run_audit
+          fi
+      # Only image references pinned by digest leave this job.
+      - name: Collect image digests
+        id: images
+        run: |
+          images=$(jq -Rnc '[inputs | select(test("^IMAGE_[A-Z0-9_]+=[a-z0-9._/-]+@sha256:[0-9a-f]{64}$")) | split("=")[1]] | unique' < audit.txt)
+          printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
+      - name: Evaluate
+        id: eval
+        run: |
+          rc=0
+          scripts/audit-eval < audit.txt > eval.md || rc=$?
+          cat eval.md >> "$GITHUB_STEP_SUMMARY"
+          failed=$(grep -E ' \| FAIL \|$' eval.md | cut -d' ' -f2 | paste -sd, - || true)
+          if [ "$rc" -eq 0 ]; then summary="todas as verificações passaram"; else summary="falharam: ${failed:-desconhecido}"; fi
+          printf 'summary=%s\n' "$summary" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+  # One issue for the whole audit; always runs so a red week is never silent.
+  report:
+    needs: [server]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Update the security-audit issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          SIMULATE: ${{ inputs.simulate_failure }}
+        run: |
+          body=$(mktemp)
+          {
+            echo "A auditoria semanal de segurança encontrou problemas."
+            echo
+            jq -r '
+              to_entries[]
+              | "- **\(.key)**: \(.value.result)"
+                + (if (.value.outputs.summary // "") != "" then " (\(.value.outputs.summary))" else "" end)
+            ' <<< "$NEEDS_JSON"
+            [ "$SIMULATE" != true ] || echo "- **simulação**: falha forçada (simulate_failure)"
+            echo
+            echo "Detalhes: $RUN_URL"
+            echo
+            echo "Imagem própria com CVE: Dependabot ou commit vazio no master do repositório da imagem."
+            echo "Imagem de terceiros: PR do Dependabot no docker-compose. Nunca refazer o build do mesmo sha."
+          } > "$body"
+          status=pass
+          if [ "$SIMULATE" = true ] || [ "$(jq '[.[] | select(.result != "success")] | length' <<< "$NEEDS_JSON")" != 0 ]; then
+            status=fail
+          fi
+          scripts/security-issue "$status" "$body"
+          [ "$status" = pass ]
