@@ -60,8 +60,14 @@ demand. Jobs:
 | `report` | keeps one issue labelled `security-audit`: opens or comments while red, closes when green again |
 | `keepalive` | scheduled runs only: re-enables this workflow and `monitor.yml` so GitHub does not disable them after 60 days of inactivity |
 
-The issue is public: it lists failed checks and links the run, nothing about
-the host.
+The issue and the run summary are public: the issue only says which jobs
+failed (with a count for the server) and links the run, and the server table
+(`scripts/audit-eval --public`) has no values and no informational rows. Trivy
+prints no CVE table: the summary shows only counts per severity for each image
+(short name, no digest). For details, run Trivy locally on the digest
+(`docker compose images` / the `IMAGE_*` lines of `sudo nerdifica-deploy audit`).
+Without `--public`, `audit-eval` prints every value and is meant for local use
+on the server.
 
 Thresholds (environment of `scripts/audit-eval`): `LYNIS_MIN=65`,
 `DISK_MAX_PCT=85`, `MEM_MIN_AVAILABLE_MB=40`, `REBOOT_MAX_AGE_H=48`,

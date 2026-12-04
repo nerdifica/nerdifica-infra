@@ -34,4 +34,10 @@ assert_eq "no \${{ }} of external data inside run blocks" "" "$bad"
 # docker images are pinned by digest
 nodigest=$(grep -E 'docker run|ghcr.io/(zaproxy|testssl)|rhysd/actionlint' "$SA" | grep -E 'ghcr.io/(zaproxy|testssl)' | grep -v '@sha256:' || true)
 assert_eq "third-party images pinned by digest" "" "$nodigest"
+assert_contains "server job only runs from master" "$yml" "if: \${{ github.ref == 'refs/heads/master' }}"
+assert_contains "public summary table" "$yml" "scripts/audit-eval --public"
+assert_not_contains "trivy output is not printed" "$yml" "cat trivy"
+assert_contains "trivy writes json, not a table" "$yml" "--format json --output trivy.json"
+assert_contains "zap exit code goes through zap-rc" "$yml" 'scripts/zap-rc "$rc"'
+assert_contains "ssl labs worst grade goes through worst-grade" "$yml" "scripts/worst-grade"
 finish

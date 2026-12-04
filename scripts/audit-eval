@@ -21,7 +21,13 @@ UBUNTU_KEYS_MAX=${UBUNTU_KEYS_MAX:-1}
 SERVICES=(API SITE CERT_INIT NGINX CERTBOT)
 
 LIST=0
-[ "${1:-}" = "--list-keys" ] && LIST=1
+PUBLIC=0
+case "${1:-}" in
+  --list-keys) LIST=1 ;;
+  --public) PUBLIC=1 ;;
+  "") ;;
+  *) echo "usage: audit-eval [--list-keys | --public] < audit.txt" >&2; exit 2 ;;
+esac
 
 declare -A V=()
 FAILED=0
@@ -39,17 +45,23 @@ fi
 as_set() { printf '%s\n' "$1" | tr ',' '\n' | sort -u | paste -sd, -; }
 is_num() { [[ ${1-} =~ ^[0-9]+$ ]]; }
 
-row() { # key, value, status
+row() { # key, value, status, kind
   local value=${2//[^A-Za-z0-9._:@\/,+-]/?}
   [ "$3" = FAIL ] && FAILED=$((FAILED + 1))
-  ROWS+="| $1 | ${value:-empty} | $3 |"$'\n'
+  if [ "$PUBLIC" -eq 1 ]; then
+    # Public table: no values; informational rows only appear when they FAIL.
+    case "$4" in info|img|warnpos|lock) [ "$3" = FAIL ] || return 0 ;; esac
+    ROWS+="| $1 | $3 |"$'\n'
+  else
+    ROWS+="| $1 | ${value:-empty} | $3 |"$'\n'
+  fi
 }
 
 # check KEY KIND [ARG]
 check() {
   local key=$1 kind=$2 arg=${3-} v status=OK
   if [ "$LIST" -eq 1 ]; then echo "$key"; return 0; fi
-  if [ -z "${V[$key]+x}" ]; then row "$key" missing FAIL; return 0; fi
+  if [ -z "${V[$key]+x}" ]; then row "$key" missing FAIL "$kind"; return 0; fi
   v=${V[$key]}
   case "$kind" in
     eq)   [ "$v" = "$arg" ] || status=FAIL ;;
@@ -70,7 +82,7 @@ check() {
       else status=FAIL; fi ;;
     info) ;;
   esac
-  row "$key" "$v" "$status"
+  row "$key" "$v" "$status" "$kind"
 }
 
 check AUDIT_VERSION eq 1
@@ -125,6 +137,10 @@ check AUDIT_END eq 1
 
 [ "$LIST" -eq 1 ] && exit 0
 
-printf '| verificação | valor | resultado |\n|---|---|---|\n%s' "$ROWS"
+if [ "$PUBLIC" -eq 1 ]; then
+  printf '| verificação | resultado |\n|---|---|\n%s' "$ROWS"
+else
+  printf '| verificação | valor | resultado |\n|---|---|---|\n%s' "$ROWS"
+fi
 echo "FAILED=$FAILED"
 [ "$FAILED" -eq 0 ]

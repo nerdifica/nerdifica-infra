@@ -23,8 +23,12 @@ concurrency:
 jobs:
   # Source of truth for what is actually running: asks the server itself.
   server:
+    # Defense in depth: "deployment: false" may skip the environment's branch
+    # rules, so the job itself only runs from master.
+    if: ${{ github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Two attempts of up to 12 min plus the 120 s wait for a running deploy.
+    timeout-minutes: 30
     # Same secrets as the deploy job, but this is not a deployment.
     environment:
       name: production
@@ -48,7 +52,7 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           run_audit() {
-            timeout 15m ssh -i ~/.ssh/deploy_key -o HostKeyAlias=nerdifica-prod \
+            timeout 12m ssh -i ~/.ssh/deploy_key -o HostKeyAlias=nerdifica-prod \
               -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 \
               "deploy@$DEPLOY_HOST" audit > audit.txt
           }
@@ -69,10 +73,17 @@ jobs:
         id: eval
         run: |
           rc=0
-          scripts/audit-eval < audit.txt > eval.md || rc=$?
+          # Public table: no values, no informational rows.
+          scripts/audit-eval --public < audit.txt > eval.md || rc=$?
           cat eval.md >> "$GITHUB_STEP_SUMMARY"
-          failed=$(grep -E ' \| FAIL \|$' eval.md | cut -d' ' -f2 | paste -sd, - || true)
-          if [ "$rc" -eq 0 ]; then summary="todas as verificações passaram"; else summary="falharam: ${failed:-desconhecido}"; fi
+          n=$(sed -n 's/^FAILED=//p' eval.md | tail -n1)
+          if [ "$rc" -eq 0 ]; then
+            summary="todas as verificações do servidor passaram"
+          elif [[ "$n" =~ ^[0-9]+$ ]]; then
+            summary="$n verificações do servidor falharam"
+          else
+            summary="a avaliação do servidor não terminou"
+          fi
           printf 'summary=%s\n' "$summary" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
@@ -106,29 +117,33 @@ jobs:
         env:
           IMAGES: ${{ needs.server.outputs.images }}
         run: |
+          # The log is public: no CVE table, digests or trivy output. Only a
+          # count per severity and a short image name reach the summary; to see
+          # the details run Trivy locally on the digest.
           total=0
           bad=0
           while IFS= read -r ref; do
-            [[ "$ref" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "skipping unexpected reference"; continue; }
+            [[ "$ref" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "skipping an unexpected reference"; continue; }
             total=$((total + 1))
             name="${ref%%@*}"
-            echo "::group::$name"
+            short="${name##*/}"
+            rm -f trivy.json trivy.err
             rc=0
-            trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore               --exit-code 1 "$ref" > trivy.txt 2>&1 || rc=$?
-            cat trivy.txt
-            echo "::endgroup::"
+            trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore \
+              --exit-code 1 --format json --output trivy.json "$ref" > /dev/null 2> trivy.err || rc=$?
             if [ "$rc" -eq 0 ]; then
-              echo "- $name: sem achados" >> "$GITHUB_STEP_SUMMARY"
+              echo "- $short: sem achados" >> "$GITHUB_STEP_SUMMARY"
+            elif [ ! -s trivy.json ] || grep -q FATAL trivy.err; then
+              # Pull or scan error: judged by trivy's own FATAL lines, never by report content.
+              bad=$((bad + 1))
+              echo "- $short: erro ao baixar ou escanear" >> "$GITHUB_STEP_SUMMARY"
+              if grep FATAL trivy.err | grep -Eqi 'denied|unauthorized|403'; then
+                echo "::error::Pull negado: conceda Read ao nerdifica-infra em Package settings > Manage Actions access (passo P1)."
+              fi
             else
               bad=$((bad + 1))
-              if grep -Eqi 'FATAL|denied|unauthorized|403' trivy.txt; then
-                echo "- $name: erro ao baixar ou escanear" >> "$GITHUB_STEP_SUMMARY"
-                if grep -Eqi 'denied|unauthorized|403' trivy.txt; then
-                  echo "::error::Pull negado: conceda Read ao nerdifica-infra em Package settings > Manage Actions access (passo P1)."
-                fi
-              else
-                echo "- $name: CVEs críticas/altas com correção disponível" >> "$GITHUB_STEP_SUMMARY"
-              fi
+              counts=$(jq -r '[.Results[]?.Vulnerabilities[]?.Severity] | "CRITICAL: \(map(select(. == "CRITICAL")) | length), HIGH: \(map(select(. == "HIGH")) | length)"' trivy.json)
+              echo "- $short: $counts" >> "$GITHUB_STEP_SUMMARY"
             fi
           done < <(jq -r '.[]' <<< "$IMAGES")
           printf 'summary=%s de %s imagens com achados\n' "$bad" "$total" >> "$GITHUB_OUTPUT"
@@ -243,7 +258,7 @@ jobs:
   # One issue for the whole audit; always runs so a red week is never silent.
   report:
     needs: [server, images, zap, tls]
-    if: ${{ always() }}
+    if: ${{ always() && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -258,18 +273,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          NEEDS_JSON: ${{ toJSON(needs) }}
           SIMULATE: ${{ inputs.simulate_failure }}
+          RES_SERVER: ${{ needs.server.result }}
+          RES_IMAGES: ${{ needs.images.result }}
+          RES_ZAP: ${{ needs.zap.result }}
+          RES_TLS: ${{ needs.tls.result }}
+          SUM_SERVER: ${{ needs.server.outputs.summary }}
+          SUM_IMAGES: ${{ needs.images.outputs.summary }}
+          SUM_ZAP: ${{ needs.zap.outputs.summary }}
+          SUM_TLS: ${{ needs.tls.outputs.summary }}
         run: |
           body=$(mktemp)
+          status=pass
           {
             echo "A auditoria semanal de segurança encontrou problemas."
             echo
-            jq -r '
-              to_entries[]
-              | "- **\(.key)**: \(.value.result)"
-                + (if (.value.outputs.summary // "") != "" then " (\(.value.outputs.summary))" else "" end)
-            ' <<< "$NEEDS_JSON"
+            for job in server images zap tls; do
+              up=${job^^}
+              res_var="RES_$up"; sum_var="SUM_$up"
+              res=${!res_var}; sum=${!sum_var:-}
+              line="- **$job**: $res"
+              [ -z "$sum" ] || line+=" ($sum)"
+              echo "$line"
+              [ "$res" = success ] || status=fail
+            done
             [ "$SIMULATE" != true ] || echo "- **simulação**: falha forçada (simulate_failure)"
             echo
             echo "Detalhes: $RUN_URL"
@@ -277,10 +304,7 @@ jobs:
             echo "Imagem própria com CVE: Dependabot ou commit vazio no master do repositório da imagem."
             echo "Imagem de terceiros: PR do Dependabot no docker-compose. Nunca refazer o build do mesmo sha."
           } > "$body"
-          status=pass
-          if [ "$SIMULATE" = true ] || [ "$(jq '[.[] | select(.result != "success")] | length' <<< "$NEEDS_JSON")" != 0 ]; then
-            status=fail
-          fi
+          [ "$SIMULATE" != true ] || status=fail
           scripts/security-issue "$status" "$body"
           [ "$status" = pass ]
 
