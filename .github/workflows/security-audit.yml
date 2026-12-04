@@ -165,8 +165,9 @@ jobs:
             echo "ZAP: ${counts:-nenhum alerta}" >> "$GITHUB_STEP_SUMMARY"
           fi
           printf 'summary=%s\n' "${counts:-nenhum alerta}" >> "$GITHUB_OUTPUT"
-          # 1 = a FAIL rule matched, 3 = ZAP itself failed; 0/2 pass.
-          [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]
+          # Only a clean exit with a report passes (1 = FAIL rule, 3 = ZAP error,
+          # 124/125/126/127/137 = timeout, docker or kill all fail).
+          scripts/zap-rc "$rc" "$work/zap.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
@@ -203,12 +204,10 @@ jobs:
             case "$status" in READY) break ;; ERROR) unavailable "ERROR" ;; esac
           done
           [ "$status" = READY ] || unavailable "timeout"
-          # Worst grade among the endpoints (IPv4 and IPv6).
-          worst=A+
-          while IFS= read -r g; do
-            [[ "$g" =~ ^[A-FMT][+-]?$ ]] || { echo "unexpected grade"; exit 1; }
-            scripts/grade-check "$g" "$worst" || worst=$g
-          done < <(jq -r '.endpoints[].grade // "T"' ssl.json)
+          # Every endpoint (IPv4 and IPv6) must have a usable grade; the worst counts.
+          jq -e '(.endpoints | type == "array") and (.endpoints | length) > 0' ssl.json > /dev/null             || { echo "SSL Labs: no endpoints in the result"; exit 1; }
+          grades=$(jq -r '.endpoints[] | (.grade // "null")' ssl.json)
+          worst=$(scripts/worst-grade <<< "$grades")             || { echo "SSL Labs: an endpoint has no usable grade"; exit 1; }
           echo "grade=$worst" >> "$GITHUB_OUTPUT"
           echo "- SSL Labs: $worst (mínimo A)" >> "$GITHUB_STEP_SUMMARY"
           scripts/grade-check "$worst" A

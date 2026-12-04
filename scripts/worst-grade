@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# worst-grade: reads letter grades (one per line) on stdin and prints the worst.
+# Exits 1, still printing the offending grade when it is a plain token, when
+# there is no grade at all or any grade is T, M, empty or off the scale
+# (an unusable endpoint must never be masked by the others).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+worst=""
+bad=""
+invalid=0
+seen=0
+while IFS= read -r g || [ -n "$g" ]; do
+  seen=$((seen + 1))
+  # F is the lowest grade on the scale: every valid grade is >= F.
+  if [ -z "$g" ] || [ "$g" = T ] || [ "$g" = M ] || ! "$here/grade-check" "$g" F 2> /dev/null; then
+    [ "$invalid" -eq 1 ] || bad=$g
+    invalid=1
+    continue
+  fi
+  if [ -z "$worst" ] || ! "$here/grade-check" "$g" "$worst"; then worst=$g; fi
+done
+
+if [ "$seen" -eq 0 ]; then echo "no grades" >&2; exit 1; fi
+if [ "$invalid" -eq 1 ]; then
+  if [[ "$bad" =~ ^[A-Za-z]{1,4}[+-]?$ ]]; then echo "$bad"; fi
+  exit 1
+fi
+echo "$worst"

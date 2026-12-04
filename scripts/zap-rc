@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# zap-rc <exit code of zap-baseline.py> <zap.json>: exit 0 only when ZAP
+# finished cleanly (rc 0, warnings are ignored with -I) and wrote its report.
+# 1 = a FAIL rule matched, 2 = warnings, 3 = ZAP error, 124/125/126/127/137...
+# = timeout, docker or kill: all of them fail, as does a missing report.
+set -euo pipefail
+
+[ "$#" -eq 2 ] || { echo "usage: zap-rc <exit code> <zap.json>" >&2; exit 1; }
+rc=$1
+report=$2
+
+if ! [[ "$rc" =~ ^[0-9]+$ ]]; then echo "ZAP: exit code not numeric" >&2; exit 1; fi
+if [ "$rc" -ne 0 ]; then echo "ZAP: exit code $rc" >&2; exit 1; fi
+if [ ! -s "$report" ]; then echo "ZAP: no report produced" >&2; exit 1; fi
