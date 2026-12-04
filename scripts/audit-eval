@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Evaluates the output of `nerdifica-deploy audit` (KEY=VALUE lines on stdin).
+#
+# Prints a markdown table `| verificação | valor | OK/WARN/FAIL |` and, as the
+# last line, FAILED=<n>. Exits 1 when any check is FAIL. Lines that are not
+# KEY=VALUE are ignored. `--list-keys` prints every key the evaluator requires
+# (used by the contract test against scripts/nerdifica-deploy).
+#
+# Thresholds (environment, defaults in parentheses):
+#   LYNIS_MIN (65)  DISK_MAX_PCT (85)  MEM_MIN_AVAILABLE_MB (40)
+#   REBOOT_MAX_AGE_H (48)  UBUNTU_KEYS_MAX (1)
+set -euo pipefail
+
+LYNIS_MIN=${LYNIS_MIN:-65}
+DISK_MAX_PCT=${DISK_MAX_PCT:-85}
+MEM_MIN_AVAILABLE_MB=${MEM_MIN_AVAILABLE_MB:-40}
+REBOOT_MAX_AGE_H=${REBOOT_MAX_AGE_H:-48}
+UBUNTU_KEYS_MAX=${UBUNTU_KEYS_MAX:-1}
+
+# Compose services as they appear in the keys (upper case, "-" becomes "_").
+SERVICES=(API SITE CERT_INIT NGINX CERTBOT)
+
+LIST=0
+[ "${1:-}" = "--list-keys" ] && LIST=1
+
+declare -A V=()
+FAILED=0
+ROWS=""
+
+if [ "$LIST" -eq 0 ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    if [[ $line =~ ^([A-Z0-9_]+)=(.*)$ ]]; then
+      V[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+    fi
+  done
+fi
+
+is_num() { [[ ${1-} =~ ^[0-9]+$ ]]; }
+
+row() { # key, value, status
+  local value=${2//[^A-Za-z0-9._:@\/,+-]/?}
+  [ "$3" = FAIL ] && FAILED=$((FAILED + 1))
+  ROWS+="| $1 | ${value:-empty} | $3 |"$'\n'
+}
+
+# check KEY KIND [ARG]
+check() {
+  local key=$1 kind=$2 arg=${3-} v status=OK
+  if [ "$LIST" -eq 1 ]; then echo "$key"; return 0; fi
+  if [ -z "${V[$key]+x}" ]; then row "$key" missing FAIL; return 0; fi
+  v=${V[$key]}
+  case "$kind" in
+    eq)   [ "$v" = "$arg" ] || status=FAIL ;;
+    ge)   if is_num "$v" && [ "$v" -ge "$arg" ]; then :; else status=FAIL; fi ;;
+    le)   if is_num "$v" && [ "$v" -le "$arg" ]; then :; else status=FAIL; fi ;;
+    gt)   if is_num "$v" && [ "$v" -gt "$arg" ]; then :; else status=FAIL; fi ;;
+    img)  [[ $v == *@sha256:* ]] || status=FAIL ;;
+    warnpos) if is_num "$v" && [ "$v" -eq 0 ]; then :; else status=WARN; fi ;;
+    lock) [ "$v" = 0 ] || status=WARN ;;
+    reboot)
+      if [ "$v" = 0 ]; then :
+      elif [ "$v" = 1 ]; then
+        status=WARN
+        if is_num "${V[REBOOT_REQUIRED_AGE_H]-}" && [ "${V[REBOOT_REQUIRED_AGE_H]}" -gt "$REBOOT_MAX_AGE_H" ]; then
+          status=FAIL
+        fi
+      else status=FAIL; fi ;;
+    info) ;;
+  esac
+  row "$key" "$v" "$status"
+}
+
+check AUDIT_VERSION eq 1
+check UFW_ACTIVE eq 1
+check UFW_ALLOW_IN eq 22/tcp,80/tcp,443/tcp
+check FAIL2BAN_ACTIVE eq 1
+check FAIL2BAN_SSHD_JAIL eq 1
+check AUDITD_ACTIVE eq 1
+check AUDIT_RULES_LOADED gt 0
+check IMDS_BLOCKED eq 1
+check IMDS_UNIT_ACTIVE eq 1
+check SSHD_PERMITROOTLOGIN eq no
+check SSHD_PASSWORDAUTHENTICATION eq no
+check SSHD_KBDINTERACTIVEAUTHENTICATION eq no
+check SSHD_ALLOWTCPFORWARDING eq no
+check SSHD_X11FORWARDING eq no
+check SSHD_ALLOWUSERS eq ubuntu,deploy
+check SSHD_MAXAUTHTRIES le 3
+check AUTHORIZED_KEYS_UBUNTU le "$UBUNTU_KEYS_MAX"
+check AUTHORIZED_KEYS_DEPLOY eq 1
+check DEPLOY_KEY_FORCED eq 1
+check REBOOT_REQUIRED reboot
+check REBOOT_REQUIRED_AGE_H info
+check UPDATES_PENDING info
+check UPDATES_SECURITY_PENDING warnpos
+check UNATTENDED_TIMER_ACTIVE eq 1
+check KERNEL info
+check UPTIME_DAYS info
+check API_TAG info
+check SITE_TAG info
+for s in "${SERVICES[@]}"; do
+  if [ "$s" = CERT_INIT ]; then
+    check "CONTAINER_${s}_STATE" eq exited
+    check "CONTAINER_${s}_HEALTH" info
+    check "CONTAINER_${s}_EXIT" eq 0
+  else
+    check "CONTAINER_${s}_STATE" eq running
+    if [ "$s" = SITE ]; then check "CONTAINER_${s}_HEALTH" eq healthy; else check "CONTAINER_${s}_HEALTH" info; fi
+    check "CONTAINER_${s}_EXIT" info
+  fi
+  check "IMAGE_${s}" img
+done
+check DISK_ROOT_USED_PCT le "$DISK_MAX_PCT"
+check MEM_AVAILABLE_MB ge "$MEM_MIN_AVAILABLE_MB"
+check SWAP_USED_MB info
+check LYNIS_VERSION info
+check LYNIS_STATUS eq ok
+check LYNIS_HARDENING_INDEX ge "$LYNIS_MIN"
+check LYNIS_WARNINGS info
+check DEPLOY_LOCK_BUSY lock
+check AUDIT_END eq 1
+
+[ "$LIST" -eq 1 ] && exit 0
+
+printf '| verificação | valor | resultado |\n|---|---|---|\n%s' "$ROWS"
+echo "FAILED=$FAILED"
+[ "$FAILED" -eq 0 ]
