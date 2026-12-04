@@ -57,6 +57,6 @@ assert_not_contains "pass without issue: no close" "$LOG" "close"
 
 run bogus
 assert_eq "invalid mode rejected" 1 "$RC"
-PATH="$tmp/bin:$PATH" GH_REPO= RUN_URL= FAKE_GH_LOG="$tmp/gh.log" bash "$SI" fail "$tmp/body.md" > /dev/null 2>&1
+PATH="$tmp/bin:$PATH" GH_REPO="" RUN_URL="" FAKE_GH_LOG="$tmp/gh.log" bash "$SI" fail "$tmp/body.md" > /dev/null 2>&1
 assert_eq "missing GH_REPO/RUN_URL rejected" 1 "$?"
 finish
