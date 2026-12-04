@@ -47,7 +47,7 @@ set_env() {
 
 wait_healthy() { # service, seconds
   local id state i
-  for i in $(seq 1 "$2"); do
+  for _ in $(seq 1 "$2"); do
     id="$(docker compose ps -q "$1")"
     state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || echo missing)"
     case "$state" in
