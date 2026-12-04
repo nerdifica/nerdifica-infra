@@ -2,8 +2,8 @@
 10020	FAIL	X-Frame-Options
 10021	FAIL	X-Content-Type-Options
 10035	FAIL	Strict-Transport-Security
-10038	FAIL	Content-Security-Policy header not set
-10010	FAIL	Cookie without HttpOnly
+10038	WARN	CSP header not set or Report-Only found (Report-Only is expected while the site CSP is in rollout; back to FAIL after NUXT_CSP_MODE=enforce)
+10010	WARN	Cookie without HttpOnly (only cookie is i18n_redirected, a language preference read by client JS; no session cookies exist)
 10011	FAIL	Cookie without Secure
 10098	FAIL	Cross-domain misconfiguration
 10036	FAIL	Server version leak
