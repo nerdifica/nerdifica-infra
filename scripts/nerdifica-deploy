@@ -222,7 +222,8 @@ deploy_infra() {
   find "$INFRA_DIR/logs/nginx" -type f -exec chmod 0640 {} +
   sed "s#__INFRA_DIR__#$INFRA_DIR#g" logrotate/nerdifica-nginx > /etc/logrotate.d/nerdifica-nginx
   chmod 0644 /etc/logrotate.d/nerdifica-nginx
-  logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1 | grep -q 'rotating pattern: .*/logs/nginx/\*\.log' \
+  { lr_out="$(logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1)" \
+      && grep -q 'rotating pattern: .*/logs/nginx/\*\.log' <<< "$lr_out"; } \
     || die "logrotate config did not load"
 
   # Validate the new nginx config before touching the running stack.
@@ -237,7 +238,7 @@ deploy_infra() {
   docker compose pull
   docker compose up -d --remove-orphans
   sleep 40
-  if docker compose ps | grep -qi restarting; then
+  if grep -qi restarting <<< "$(docker compose ps)"; then
     docker compose ps
     docker compose logs --tail=50
     die "one or more services are crash-looping after deploy"
