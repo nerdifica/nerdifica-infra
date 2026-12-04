@@ -32,6 +32,9 @@ The forced command accepts exactly `site <sha>`, `api <sha>` or `infra`; see
 `scripts/nerdifica-deploy`. Site/api deploys roll back to the previous tag if
 the container does not come up healthy.
 
+The site's Content-Security-Policy mode comes from `NUXT_CSP_MODE` in
+`/opt/nerdifica/.env` (`report-only` when unset, or `enforce`).
+
 To rotate the deploy key: generate a new ed25519 key, re-run `bootstrap.sh`
 with the new public key, and update the `DEPLOY_SSH_KEY` secret of the
 `production` environment in nerdifica-infra, nerdifica-api and nerdifica-site.
