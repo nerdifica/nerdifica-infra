@@ -24,7 +24,12 @@ assert_contains "manual run with simulate_failure" "$yml" "simulate_failure:"
 assert_contains "single concurrency group" "$yml" "group: security-audit"
 assert_not_contains "audit.txt is never uploaded" "$yml" "path: audit.txt"
 # external data must reach run: through env, never interpolated
-bad=$(awk '/^ *run: /{r=1} /^ *run: *\|/{r=1; next} r && /\$\{\{ *(inputs|github\.event|needs\.[a-z]+\.outputs)/{print} /^ *- (name|uses|id):|^ {6}[a-z-]+:/{r=0}' "$SA")
+bad=$(awk '
+  { match($0, /^ */); ind = RLENGTH }
+  inrun && $0 !~ /^ *$/ && ind <= runind { inrun = 0 }
+  inrun && /\$\{\{ *(inputs|github\.event|needs\.[a-z]+\.outputs)/ { print }
+  /^ *(- )?run:/ { inrun = 1; runind = ind }
+' "$SA")
 assert_eq "no \${{ }} of external data inside run blocks" "" "$bad"
 # docker images are pinned by digest
 nodigest=$(grep -E 'docker run|ghcr.io/(zaproxy|testssl)|rhysd/actionlint' "$SA" | grep -E 'ghcr.io/(zaproxy|testssl)' | grep -v '@sha256:' || true)
