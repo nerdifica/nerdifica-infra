@@ -1,0 +1,14 @@
+## /etc/audit/rules.d/nerdifica.rules: who changed access and deploy config
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/sudoers -p wa -k sudoers
+-w /etc/sudoers.d/ -p wa -k sudoers
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-w /home/ubuntu/.ssh/authorized_keys -p wa -k ssh_keys
+-w /home/deploy/.ssh/authorized_keys -p wa -k ssh_keys
+-w /root/.ssh/authorized_keys -p wa -k ssh_keys
+-w /usr/local/sbin/nerdifica-deploy -p wa -k deploy
+-w /etc/docker/daemon.json -p wa -k docker
+-w /usr/bin/docker -p x -k docker_exec

@@ -1,0 +1,7 @@
+// /etc/apt/apt.conf.d/52nerdifica-unattended
+// Security updates are already installed daily; also reboot by itself when a
+// kernel/libc update needs it, at 05:00 UTC (02:00 in Brasilia).
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "05:00";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
