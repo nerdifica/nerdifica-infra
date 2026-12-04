@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# security-issue pass|fail <body_file>
+# Keeps a single open issue labelled "security-audit" in sync with the weekly
+# audit: fail opens it (or comments on it), pass comments and closes it.
+# Needs GH_REPO and RUN_URL in the environment and an authenticated gh.
+set -euo pipefail
+
+mode="${1:-}"
+body="${2:-}"
+: "${GH_REPO:?GH_REPO is required}"
+: "${RUN_URL:?RUN_URL is required}"
+case "$mode" in pass|fail) ;; *) echo "usage: security-issue pass|fail <body_file>" >&2; exit 1 ;; esac
+[ "$mode" = pass ] || [ -f "$body" ] || { echo "body file not found: $body" >&2; exit 1; }
+
+number="$(gh issue list --label security-audit --state open --json number --jq '.[0].number // empty')"
+
+if [ "$mode" = fail ]; then
+  if [ -n "$number" ]; then
+    gh issue comment "$number" --body-file "$body"
+  else
+    gh label create security-audit --force --description "Auditoria semanal de segurança" > /dev/null
+    gh issue create --title "Auditoria semanal de segurança falhando" --label security-audit --body-file "$body"
+  fi
+elif [ -n "$number" ]; then
+  gh issue comment "$number" --body "A auditoria voltou ao verde em $RUN_URL"
+  gh issue close "$number"
+fi
