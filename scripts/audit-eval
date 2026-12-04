@@ -36,6 +36,7 @@ if [ "$LIST" -eq 0 ]; then
   done
 fi
 
+as_set() { printf '%s\n' "$1" | tr ',' '\n' | sort -u | paste -sd, -; }
 is_num() { [[ ${1-} =~ ^[0-9]+$ ]]; }
 
 row() { # key, value, status
@@ -52,6 +53,7 @@ check() {
   v=${V[$key]}
   case "$kind" in
     eq)   [ "$v" = "$arg" ] || status=FAIL ;;
+    set)  [ "$(as_set "$v")" = "$(as_set "$arg")" ] || status=FAIL ;;
     ge)   if is_num "$v" && [ "$v" -ge "$arg" ]; then :; else status=FAIL; fi ;;
     le)   if is_num "$v" && [ "$v" -le "$arg" ]; then :; else status=FAIL; fi ;;
     gt)   if is_num "$v" && [ "$v" -gt "$arg" ]; then :; else status=FAIL; fi ;;
@@ -73,7 +75,7 @@ check() {
 
 check AUDIT_VERSION eq 1
 check UFW_ACTIVE eq 1
-check UFW_ALLOW_IN eq 22/tcp,80/tcp,443/tcp
+check UFW_ALLOW_IN set 22/tcp,80/tcp,443/tcp
 check FAIL2BAN_ACTIVE eq 1
 check FAIL2BAN_SSHD_JAIL eq 1
 check AUDITD_ACTIVE eq 1

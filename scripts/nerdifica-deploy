@@ -47,6 +47,28 @@ env_tag() { # API_TAG | SITE_TAG
   echo "${v:-none}"
 }
 
+# Parsers (stdin -> stdout), kept apart from the collectors so tests can feed
+# them real command output.
+parse_ufw_allow_in() { # `ufw status [verbose]`: IPv4 allow rules, numeric order
+  awk '/\(v6\)/ { next } $2 == "ALLOW" { print $1 }' | sort -t/ -k1,1n -k2,2 -u | paste -sd, -
+}
+parse_sshd_value() { # KEY; `sshd -T`. List options (allowusers) come one value per line.
+  awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); gsub(/ /, ","); v = v (v == "" ? "" : ",") $0 } END { print v }'
+}
+parse_apt_check() { # apt-check stderr "<updates>;<security>" -> "N M" or "unknown unknown"
+  local out
+  out="$(tail -n1)"
+  if [[ "$out" =~ ^([0-9]+)\;([0-9]+)$ ]]; then echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"; else echo "unknown unknown"; fi
+}
+count_audit_rules() { # `auditctl -l`: rules loaded ("No rules" counts as 0)
+  grep -cvE '^(No rules)?$' || true
+}
+container_image_digest() { # container id -> repo@sha256:... of its image, or unknown
+  local img
+  img="$(docker inspect -f '{{.Image}}' "$1" 2> /dev/null)" || { echo unknown; return; }
+  docker image inspect -f '{{index .RepoDigests 0}}' "$img" 2> /dev/null || echo unknown
+}
+
 run_audit() {
   local tmp="" n out k s svc id total forced lock_busy=0 up_secs
   tmp="$(mktemp)"
@@ -57,12 +79,11 @@ run_audit() {
 
   out="$(ufw status 2> /dev/null || true)"
   emit UFW_ACTIVE "$([[ "$out" == "Status: active"* ]] && echo 1 || echo 0)"
-  emit UFW_ALLOW_IN "$(ufw status 2> /dev/null | awk '/ALLOW/ && !/\(v6\)/ {print $1}' | sort -u | paste -sd, - || echo unknown)"
+  emit UFW_ALLOW_IN "$(parse_ufw_allow_in <<< "$out")"
   emit FAIL2BAN_ACTIVE "$(flag systemctl is-active --quiet fail2ban)"
   emit FAIL2BAN_SSHD_JAIL "$(flag fail2ban-client status sshd)"
   emit AUDITD_ACTIVE "$(flag systemctl is-active --quiet auditd)"
-  n="$(auditctl -l 2> /dev/null | grep -vc '^No rules' || true)"
-  emit AUDIT_RULES_LOADED "${n:-unknown}"
+  emit AUDIT_RULES_LOADED "$(auditctl -l 2> /dev/null | count_audit_rules)"
   emit IMDS_BLOCKED "$(flag iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP)"
   emit IMDS_UNIT_ACTIVE "$(flag systemctl is-active --quiet nerdifica-block-imds.service)"
 
@@ -70,7 +91,7 @@ run_audit() {
   for k in permitrootlogin passwordauthentication kbdinteractiveauthentication \
            allowtcpforwarding x11forwarding allowusers maxauthtries; do
     # sshd -T may print list options (allowusers) one value per line: join them.
-    n="$(awk -v k="$k" '$1 == k { $1 = ""; sub(/^ /, ""); gsub(/ /, ","); v = v (v == "" ? "" : ",") $0 } END { print v }' <<< "$out")"
+    n="$(parse_sshd_value "$k" <<< "$out")"
     emit "SSHD_${k^^}" "${n:-unknown}"
   done
 
@@ -89,13 +110,9 @@ run_audit() {
   fi
   # apt-check prints "<updates>;<security updates>" on stderr.
   out="$(/usr/lib/update-notifier/apt-check 2>&1 > /dev/null || true)"
-  if [[ "$out" =~ ^([0-9]+)\;([0-9]+)$ ]]; then
-    emit UPDATES_PENDING "${BASH_REMATCH[1]}"
-    emit UPDATES_SECURITY_PENDING "${BASH_REMATCH[2]}"
-  else
-    emit UPDATES_PENDING unknown
-    emit UPDATES_SECURITY_PENDING unknown
-  fi
+  read -r n k <<< "$(parse_apt_check <<< "$out")"
+  emit UPDATES_PENDING "$n"
+  emit UPDATES_SECURITY_PENDING "$k"
   emit UNATTENDED_TIMER_ACTIVE "$(flag systemctl is-active --quiet apt-daily-upgrade.timer)"
 
   emit KERNEL "$(uname -r || echo unknown)"
@@ -113,7 +130,7 @@ run_audit() {
     emit "CONTAINER_${s}_STATE" "$([ -n "$id" ] && docker inspect -f '{{.State.Status}}' "$id" 2> /dev/null || echo missing)"
     emit "CONTAINER_${s}_HEALTH" "$([ -n "$id" ] && docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2> /dev/null || echo unknown)"
     emit "CONTAINER_${s}_EXIT" "$([ -n "$id" ] && docker inspect -f '{{.State.ExitCode}}' "$id" 2> /dev/null || echo unknown)"
-    emit "IMAGE_${s}" "$([ -n "$id" ] && docker image inspect -f '{{index .RepoDigests 0}}' "$(docker inspect -f '{{.Image}}' "$id")" 2> /dev/null || echo unknown)"
+    emit "IMAGE_${s}" "$([ -n "$id" ] && container_image_digest "$id" || echo unknown)"
   done
 
   emit DISK_ROOT_USED_PCT "$(df --output=pcent / 2> /dev/null | tail -n1 | tr -dc '0-9' || echo unknown)"
@@ -123,7 +140,8 @@ run_audit() {
   # Lynis output is never printed (the CI log is public): only the numbers below.
   if command -v lynis > /dev/null 2>&1; then
     local rc=0
-    timeout 600 nice -n 19 ionice -c3 lynis audit system --quick --no-colors --no-log --report-file "$tmp" > /dev/null 2>&1 || rc=$?
+    # cd / so Lynis never picks up files from the current directory.
+    (cd / && timeout 600 nice -n 19 ionice -c3 lynis audit system --quick --no-colors --no-log --report-file "$tmp") > /dev/null 2>&1 || rc=$?
     emit LYNIS_VERSION "$(grep -m1 '^lynis_version=' "$tmp" 2> /dev/null | cut -d= -f2 || echo unknown)"
     emit LYNIS_HARDENING_INDEX "$(grep -m1 '^hardening_index=' "$tmp" 2> /dev/null | cut -d= -f2 || echo unknown)"
     emit LYNIS_WARNINGS "$(grep -c '^warning\[\]=' "$tmp" 2> /dev/null || true)"

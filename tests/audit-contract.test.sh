@@ -55,6 +55,7 @@ envrefs=$(grep -c 'ENV_FILE' <<< "$body" || true)
 assert_eq "audit touches .env in one place only" 1 "$envrefs"
 assert_contains "audit reads only API_TAG/SITE_TAG" "$body" '(API|SITE)_TAG'
 lynis_line=$(grep -F 'lynis audit system' <<< "$body")
+assert_contains "lynis runs from /" "$lynis_line" "cd /"
 assert_contains "lynis output goes to /dev/null" "$lynis_line" '> /dev/null 2>&1'
 assert_contains "audit ends with AUDIT_END=1" "$body" 'emit AUDIT_END 1'
 
