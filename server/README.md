@@ -13,7 +13,7 @@ sudo API_TAG=<sha> SITE_TAG=<sha> server/bootstrap.sh <deploy_key.pub> [<admin_k
 | `fail2ban-sshd.local` | `/etc/fail2ban/jail.d/nerdifica-sshd.local` | bloqueia força bruta no SSH (1 h, crescendo até 1 semana) |
 | `daemon.json` | `/etc/docker/daemon.json` | live-restore, `no-new-privileges` por padrão, rotação de logs |
 | `nerdifica-block-imds.service` | unidade systemd | bloqueia 169.254.169.254 a partir dos contêineres (credenciais IAM) |
-| `60-nerdifica-hardening.sysctl` | `/etc/sysctl.d/` | sem redirecionamentos ICMP nem roteamento pela origem, ponteiros do kernel ocultos |
+| `60-nerdifica-hardening.sysctl` | `/etc/sysctl.d/` | não envia redirecionamentos ICMP, sem roteamento pela origem, ponteiros do kernel ocultos |
 | `52-nerdifica-unattended` | `/etc/apt/apt.conf.d/` | reinício automático às 05:00 UTC após atualizações de kernel/libc |
 | `nerdifica.audit.rules` | `/etc/audit/rules.d/` | trilha de auditoria de contas, sudoers, chaves SSH e do script de deploy |
 | (pacote apt `lynis`) | instalado pelo `bootstrap.sh` | scanner de segurança executado pela `audit` semanal (pacote do Ubuntu, sem repositório extra) |
@@ -35,9 +35,9 @@ troca de IP não exige novo `known_hosts`). O comando forçado aceita exatamente
 contêiner não ficar saudável.
 
 O modo da Content-Security-Policy do site vem de `NUXT_CSP_MODE` no `.env` da pilha (`report-only` quando
-ausente, `enforce` ou `off`). Para trocar, edite o `.env` e rode `docker compose up -d site` no diretório
-da pilha, sem rebuild. Os relatórios de violação (`/_csp-report`) saem no log do contêiner `site`
-(`docker compose logs site | grep csp-report`).
+ausente, `enforce` ou `off`). Para trocar, edite o `.env` e rode `sudo docker compose up -d site` em
+`/opt/nerdifica`, sem rebuild. Os relatórios de violação (`/_csp-report`) saem no log do contêiner `site`
+(`sudo docker compose logs site | grep csp-report`, em `/opt/nerdifica`).
 
 `audit` é somente leitura: não pega o lock de deploy (só verifica se ele está ocupado), não grava nada, lê
 do `.env` apenas `API_TAG` e `SITE_TAG` e imprime linhas `CHAVE=VALOR` (ufw, fail2ban, auditd, opções do
@@ -45,7 +45,7 @@ sshd, contêineres e digests das imagens, atualizações pendentes, disco/memór
 em `AUDIT_END=1`. Não aceita argumento (`audit x` é recusado).
 
 Para trocar a chave de deploy: gere uma nova chave ed25519, rode o `bootstrap.sh` de novo com a chave
-pública nova e atualize o segredo `DEPLOY_SSH_KEY` do ambiente `production` em nerdifica-infra,
+pública nova e atualize o segredo `DEPLOY_SSH_KEY` (e, se o servidor mudar, `DEPLOY_KNOWN_HOSTS` e a variável `DEPLOY_HOST`) do ambiente `production` em nerdifica-infra,
 nerdifica-api e nerdifica-site.
 
 ## Auditoria semanal de segurança
@@ -61,12 +61,12 @@ nerdifica-api e nerdifica-site.
 | `report` | mantém uma issue com o rótulo `security-audit`: abre ou comenta enquanto estiver vermelho e fecha quando voltar ao verde |
 | `keepalive` | só nas execuções agendadas: reativa este workflow e o `monitor.yml` para o GitHub não desativá-los após 60 dias sem atividade |
 
-A issue e o resumo da execução são públicos: a issue só diz quais jobs falharam (com a contagem no caso do
-servidor) e aponta para a execução, e a tabela do servidor (`scripts/audit-eval --public`) mostra apenas
+A issue e o resumo da execução são públicos: a issue lista os jobs com o resultado e um resumo curto (contagens e
+notas) e aponta para a execução, e a tabela do servidor (`scripts/audit-eval --public`) mostra apenas
 **OK, WARN ou FAIL** por verificação, sem valores e sem linhas informativas. O Trivy não imprime tabela de
 CVEs: o resumo mostra só a contagem por severidade de cada imagem (nome curto, sem digest). Para os detalhes,
 rode o Trivy localmente no digest (`docker compose images` ou as linhas `IMAGE_*` de
-`sudo nerdifica-deploy audit`). Sem `--public`, o `audit-eval` imprime todos os valores e serve para uso
+`sudo /usr/local/sbin/nerdifica-deploy audit`). Sem `--public`, o `audit-eval` imprime todos os valores e serve para uso
 local no servidor.
 
 Limites (variáveis de ambiente do `scripts/audit-eval`): `LYNIS_MIN=65`, `DISK_MAX_PCT=85`,
