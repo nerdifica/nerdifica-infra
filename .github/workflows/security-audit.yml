@@ -76,9 +76,67 @@ jobs:
           printf 'summary=%s\n' "$summary" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
+  # Scans the exact digests the server is running (reported by the server job).
+  images:
+    needs: [server]
+    if: ${{ always() && needs.server.outputs.images != '' && needs.server.outputs.images != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      summary: ${{ steps.scan.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # nerdifica-site/api are private packages: the repository needs Read
+      # access under the package's "Manage Actions access" (manual step P1).
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+      - name: Trivy (CRITICAL/HIGH with a fix available)
+        id: scan
+        env:
+          IMAGES: ${{ needs.server.outputs.images }}
+        run: |
+          total=0
+          bad=0
+          while IFS= read -r ref; do
+            [[ "$ref" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "skipping unexpected reference"; continue; }
+            total=$((total + 1))
+            name="${ref%%@*}"
+            echo "::group::$name"
+            rc=0
+            trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore               --exit-code 1 "$ref" > trivy.txt 2>&1 || rc=$?
+            cat trivy.txt
+            echo "::endgroup::"
+            if [ "$rc" -eq 0 ]; then
+              echo "- $name: sem achados" >> "$GITHUB_STEP_SUMMARY"
+            else
+              bad=$((bad + 1))
+              if grep -Eqi 'FATAL|denied|unauthorized|403' trivy.txt; then
+                echo "- $name: erro ao baixar ou escanear" >> "$GITHUB_STEP_SUMMARY"
+                if grep -Eqi 'denied|unauthorized|403' trivy.txt; then
+                  echo "::error::Pull negado: conceda Read ao nerdifica-infra em Package settings > Manage Actions access (passo P1)."
+                fi
+              else
+                echo "- $name: CVEs críticas/altas com correção disponível" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          done < <(jq -r '.[]' <<< "$IMAGES")
+          printf 'summary=%s de %s imagens com achados\n' "$bad" "$total" >> "$GITHUB_OUTPUT"
+          [ "$bad" -eq 0 ] && [ "$total" -gt 0 ]
+
   # One issue for the whole audit; always runs so a red week is never silent.
   report:
-    needs: [server]
+    needs: [server, images]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
