@@ -8,3 +8,13 @@ updates:
   - package-ecosystem: docker-compose
     directory: "/"
     schedule: { interval: weekly }
+  # Base images of the rebuilt third-party images (images/*/Dockerfile).
+  - package-ecosystem: docker
+    directory: "/images/nginx"
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: "/images/certbot"
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: "/images/openssl"
+    schedule: { interval: weekly }

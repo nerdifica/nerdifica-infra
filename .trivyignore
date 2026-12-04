@@ -2,3 +2,4 @@
 # One per line, with the reason and an expiry so it gets reviewed:
 #   CVE-XXXX-XXXXX exp:AAAA-MM-DD   # motivo
 # Keep this file empty of entries unless a finding is understood and accepted.
+CVE-2025-47273 exp:2027-03-04   # setuptools 70.3.0 vendored in pip (pkg_resources); path traversal in PackageIndex, which pip never calls; no pip release vendors a fixed setuptools yet (certbot image)
