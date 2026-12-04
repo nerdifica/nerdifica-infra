@@ -175,9 +175,75 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # Public TLS grade: SSL Labs (testssl.sh as fallback when the API is down)
+  # must be A or better; Mozilla Observatory must be B+ with score >= 80.
+  tls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ format('TLS {0}, Observatory {1}', steps.ssllabs.outputs.grade || steps.testssl.outputs.grade || 'sem nota', steps.observatory.outputs.grade || 'sem nota') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SSL Labs
+        id: ssllabs
+        run: |
+          base='https://api.ssllabs.com/api/v3/analyze?host=nerdifica.com&all=done'
+          unavailable() { echo "SSL Labs indisponível: $1"; echo "unavailable=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          curl -fsS --max-time 60 -o /dev/null "$base&startNew=on" || unavailable "start"
+          deadline=$(( $(date +%s) + 900 ))
+          status=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            sleep 30
+            curl -fsS --max-time 60 -o ssl.json "$base" || continue
+            status=$(jq -r '.status // ""' ssl.json)
+            case "$status" in READY) break ;; ERROR) unavailable "ERROR" ;; esac
+          done
+          [ "$status" = READY ] || unavailable "timeout"
+          # Worst grade among the endpoints (IPv4 and IPv6).
+          worst=A+
+          while IFS= read -r g; do
+            [[ "$g" =~ ^[A-FMT][+-]?$ ]] || { echo "unexpected grade"; exit 1; }
+            scripts/grade-check "$g" "$worst" || worst=$g
+          done < <(jq -r '.endpoints[].grade // "T"' ssl.json)
+          echo "grade=$worst" >> "$GITHUB_OUTPUT"
+          echo "- SSL Labs: $worst (mínimo A)" >> "$GITHUB_STEP_SUMMARY"
+          scripts/grade-check "$worst" A
+      - name: testssl.sh (fallback)
+        id: testssl
+        if: ${{ steps.ssllabs.outputs.unavailable == '1' }}
+        run: |
+          work="$RUNNER_TEMP/testssl"
+          mkdir -p "$work"
+          chmod 0777 "$work"
+          # testssl.sh 3.2.5; exit status reflects findings, the grade is read from the JSON.
+          docker run --rm -v "$work:/data" \
+            ghcr.io/testssl/testssl.sh@sha256:4f300dd51db6bd523f7c79aff7f5dc9b03faefe56e0822f493c2cecc8680fe25 \
+            --quiet --color 0 --jsonfile /data/testssl.json nerdifica.com:443 > /dev/null || true
+          grade=$(jq -r '[.[] | select(.id == "overall_grade")][0].finding // ""' "$work/testssl.json")
+          [[ "$grade" =~ ^[A-FMT][+-]?$ ]] || { echo "no grade from testssl.sh"; exit 1; }
+          echo "grade=$grade" >> "$GITHUB_OUTPUT"
+          echo "- testssl.sh: $grade (mínimo A)" >> "$GITHUB_STEP_SUMMARY"
+          scripts/grade-check "$grade" A
+      - name: Mozilla Observatory
+        id: observatory
+        if: ${{ always() }}
+        run: |
+          curl -fsS --max-time 120 -X POST -o obs.json 'https://observatory-api.mdn.mozilla.net/api/v2/scan?host=nerdifica.com'
+          grade=$(jq -r '.grade // ""' obs.json)
+          score=$(jq -r '.score // 0' obs.json)
+          [[ "$grade" =~ ^[A-FMT][+-]?$ ]] || { echo "no grade from Observatory"; exit 1; }
+          [[ "$score" =~ ^[0-9]+$ ]] || { echo "no score from Observatory"; exit 1; }
+          echo "grade=$grade" >> "$GITHUB_OUTPUT"
+          echo "- Observatory: $grade, pontuação $score (mínimo B+ e 80)" >> "$GITHUB_STEP_SUMMARY"
+          scripts/grade-check "$grade" B+ && [ "$score" -ge 80 ]
+
   # One issue for the whole audit; always runs so a red week is never silent.
   report:
-    needs: [server, images, zap]
+    needs: [server, images, zap, tls]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
