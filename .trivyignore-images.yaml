@@ -1,0 +1,11 @@
+# Exceptions for the rebuilt images only (scripts/scan-image). The weekly
+# security-audit reads .trivyignore, so these never apply to api/site.
+vulnerabilities:
+  # setuptools 70.3.0 vendored inside pip (certbot image): path traversal in
+  # PackageIndex, which pip never calls. No pip release vendors a fixed
+  # setuptools yet. Review when pip is bumped.
+  - id: CVE-2025-47273
+    purls:
+      - "pkg:pypi/setuptools@70.3.0"
+    statement: "Vendored in pip (pkg_resources); vulnerable code path unused"
+    expired_at: 2027-03-04

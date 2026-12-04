@@ -107,14 +107,19 @@ nenhum pacote é adicionado. No certbot, os achados Python (msgpack, urllib3,
 setuptools) são cópias embutidas no pip (`pip/_vendor`); atualizar o pip para a
 versão fixada no Dockerfile as substitui. O que o pip ainda embute de
 vulnerável (setuptools 70.3.0, CVE-2025-47273, só em `pkg_resources`, nunca
-chamado) está em `.trivyignore` com validade 2027-03-04; reveja quando sair um
-pip novo.
+chamado) está em `.trivyignore-images.yaml`, restrito por purl a
+`pkg:pypi/setuptools@70.3.0` e com validade 2027-03-04; esse arquivo só é lido
+por `scripts/scan-image`, então o `security-audit` (que lê `.trivyignore`) não
+herda a exceção para api/site. O pin `pip==26.3` é atualizado à mão: o
+Dependabot não enxerga pacotes pip dentro de um `RUN`. O scan falha quando um
+achado novo aparecer, e é o sinal para subir o pin e rever a exceção.
 
 Workflow `.github/workflows/images.yml`:
 
-- Pull request: builda e roda Trivy (CRITICAL/HIGH com correção falha; respeita
-  `.trivyignore`). Não publica.
-- Push no `master` (paths `images/**`, `.trivyignore`, `scripts/scan-image` e o
+- Pull request: builda e roda Trivy (CRITICAL/HIGH com correção falha; exceções em
+  `.trivyignore-images.yaml`) e confere a versão (`scripts/check-image`: nginx
+  1.30.x, certbot 5.10.x, OpenSSL 3.5.x). Não publica.
+- Push no `master` (paths `images/**`, `.trivyignore-images.yaml`, `scripts/scan-image`, `scripts/check-image` e o
   próprio workflow) e reconstrução semanal (segunda, 05:00 UTC, antes da
   auditoria das 07:00): builda, escaneia a imagem exata e publica em
   `ghcr.io/nerdifica/<nome>`. Só o job `publish` tem `packages: write`.
@@ -155,3 +160,23 @@ leitura concedida ao repositório.)
 
 Por que o compose não muda neste PR: o digest só existe depois da primeira
 publicação, e um placeholder quebraria o CI e a produção.
+
+### Cuidados adicionais
+
+- **Arquitetura.** O CI builda para a arquitetura do runner (amd64); sem
+  qemu/buildx não há imagem multi-arch. Nada no repositório declara a
+  arquitetura do servidor. Pendência explícita: confirmar que o servidor é
+  amd64 (`uname -m` deve responder `x86_64`) antes de trocar o compose; se for
+  arm64, a imagem não roda lá e é preciso um build multi-arch.
+- **Permissões dos pacotes.** Depois do primeiro push, em cada pacote
+  (Package settings, Manage Actions access) deixar acesso de escrita só para
+  este repositório, sem usuários ou outros repositórios, para que apenas o job
+  `publish` consiga publicar.
+- **Dependabot e as tags novas.** Depois da troca do compose, a tag
+  `AAAAMMDD-sha7-runid-tentativa` não é semver e o Dependabot pode não
+  entendê-la; o digest do compose é atualizado à mão a partir do summary do
+  run. O Dependabot segue valendo para os `FROM` em `images/*`.
+- **Execução manual.** `workflow_dispatch` fora do `master` só faz build e
+  scan (job `scan`), em grupo de concurrency próprio por branch; nunca publica.
+- **Melhoria futura (não implementada).** Attestation de proveniência
+  (`actions/attest-build-provenance`) para as imagens publicadas.

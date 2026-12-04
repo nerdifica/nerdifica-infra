@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scan-image <image reference>: Trivy gate for the rebuilt third-party images.
 # Fails on any CRITICAL/HIGH finding that has a fix available, honoring
-# .trivyignore (same rule as the weekly security-audit). The images are public
+# .trivyignore-images.yaml (a separate file: the weekly security-audit reads
+# .trivyignore, so exceptions for these images never hide findings in api/site). The images are public
 # upstream images plus patches, so the full table is printed to the log.
 set -euo pipefail
 
@@ -9,5 +10,5 @@ set -euo pipefail
 ref=$1
 [[ "$ref" =~ ^[A-Za-z0-9._/:@-]+$ ]] || { echo "scan-image: unexpected reference" >&2; exit 1; }
 
-exec trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore \
+exec trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore-images.yaml \
   --exit-code 1 "$ref"

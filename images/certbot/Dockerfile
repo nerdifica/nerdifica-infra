@@ -2,7 +2,7 @@
 # newer pip. The Python findings (msgpack, urllib3, setuptools) are the
 # copies vendored inside pip (pip/_vendor), not separate packages: upgrading
 # pip is what replaces them. The pin must be bumped by hand when a newer pip
-# vendors fixes (the scan in .github/workflows/images.yml fails until then).
+# vendors fixes (manual: Dependabot does not see pip inside a RUN) (the scan in .github/workflows/images.yml fails until then).
 # USER, ENTRYPOINT and CMD are inherited unchanged and no package is added.
 FROM certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
 LABEL org.opencontainers.image.source="https://github.com/nerdifica/nerdifica-infra"

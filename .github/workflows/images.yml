@@ -16,14 +16,16 @@ on:
     paths:
       - "images/**"
       - "scripts/scan-image"
-      - ".trivyignore"
+      - ".trivyignore-images.yaml"
+      - "scripts/check-image"
       - ".github/workflows/images.yml"
   pull_request:
     branches: [master]
     paths:
       - "images/**"
       - "scripts/scan-image"
-      - ".trivyignore"
+      - ".trivyignore-images.yaml"
+      - "scripts/check-image"
       - ".github/workflows/images.yml"
   schedule:
     - cron: "0 5 * * 1"
@@ -32,13 +34,13 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('images-pr-{0}', github.ref) || 'images-publish' }}
+  group: ${{ github.event_name == 'pull_request' && format('images-pr-{0}', github.ref) || (github.ref != 'refs/heads/master' && format('images-dispatch-{0}', github.ref)) || 'images-publish' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Pull requests (and manual runs from other branches): never publishes.
   scan:
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master') }}
+    if: ${{ github.repository == 'nerdifica/nerdifica-infra' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -58,13 +60,17 @@ jobs:
         env:
           NAME: ${{ matrix.image }}
         run: docker build --pull -t "local/$NAME:scan" "images/$NAME"
+      - name: Version check
+        env:
+          NAME: ${{ matrix.image }}
+        run: scripts/check-image "$NAME" "local/$NAME:scan"
       - name: Trivy (CRITICAL/HIGH with a fix available)
         env:
           NAME: ${{ matrix.image }}
         run: scripts/scan-image "local/$NAME:scan"
 
   publish:
-    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+    if: ${{ github.repository == 'nerdifica/nerdifica-infra' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -97,6 +103,7 @@ jobs:
           tag="$(date -u +%Y%m%d)-${SHA::7}-${RUN_ID}-${ATTEMPT}"
           ref="ghcr.io/nerdifica/$NAME:$tag"
           docker build --pull -t "$ref" "images/$NAME"
+          scripts/check-image "$NAME" "$ref"
           # The gate runs on the exact image that is pushed.
           scripts/scan-image "$ref"
           docker push "$ref" | tee push.log
