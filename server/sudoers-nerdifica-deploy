@@ -1,0 +1,3 @@
+# /etc/sudoers.d/nerdifica-deploy: the CI user may run the deploy script, nothing else.
+Defaults:deploy !requiretty
+deploy ALL=(root) NOPASSWD: /usr/local/sbin/nerdifica-deploy

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# The only thing the CI deploy key can do on the server.
+#
+# Installed as /usr/local/sbin/nerdifica-deploy (root:root 0755). The `deploy`
+# user's authorized_keys forces every SSH login into
+#   sudo -n /usr/local/sbin/nerdifica-deploy "$SSH_ORIGINAL_COMMAND"
+# and /etc/sudoers.d/nerdifica-deploy allows exactly this file. So a stolen
+# deploy key can only redeploy images that already exist in GHCR, or the
+# infra repo as it is on master: no shell, no forwarding, no arbitrary sudo.
+#
+# Accepted commands (one argument string):
+#   site <40-hex commit sha>   pull and restart the site at that image tag
+#   api  <40-hex commit sha>   pull and restart the api at that image tag
+#   infra                      git pull master and apply the whole stack
+set -euo pipefail
+umask 022
+
+INFRA_DIR=/opt/nerdifica
+REPO_USER=ubuntu
+ENV_FILE="$INFRA_DIR/.env"
+
+log() { echo "$*"; logger -t nerdifica-deploy -- "$*" || true; }
+die() { log "ERROR: $*"; exit 1; }
+
+# One deploy at a time (site, api and infra pipelines can overlap).
+exec 9>/run/lock/nerdifica-deploy.lock
+flock -w 600 9 || die "another deploy is still running"
+
+read -r -a args <<< "${1:-}"
+[ "${#args[@]}" -ge 1 ] && [ "${#args[@]}" -le 2 ] || die "usage: site|api <sha> | infra"
+target="${args[0]}"
+ref="${args[1]:-}"
+
+cd "$INFRA_DIR"
+touch "$ENV_FILE"
+chown root:root "$ENV_FILE"
+chmod 0600 "$ENV_FILE"
+
+get_env() { grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
+set_env() {
+  if grep -qE "^$1=" "$ENV_FILE"; then
+    sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"
+  else
+    printf '%s=%s\n' "$1" "$2" >> "$ENV_FILE"
+  fi
+}
+
+wait_healthy() { # service, seconds
+  local id state
+  for _ in $(seq 1 "$2"); do
+    id="$(docker compose ps -q "$1")"
+    state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || echo missing)"
+    case "$state" in
+      healthy|running) return 0 ;;
+    esac
+    sleep 1
+  done
+  log "$1 is '$state' after $2s"
+  return 1
+}
+
+deploy_service() { # service, env key, sha
+  local service=$1 key=$2 sha=$3 prev
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "invalid commit sha"
+  prev="$(get_env "$key")"
+  log "deploying $service at $sha (previous: ${prev:-none})"
+  set_env "$key" "$sha"
+  if docker compose pull "$service" && docker compose up -d --no-deps "$service" && wait_healthy "$service" 120; then
+    docker image prune -f > /dev/null
+    log "$service at $sha is up"
+    return 0
+  fi
+  if [ -n "$prev" ]; then
+    log "rolling $service back to $prev"
+    set_env "$key" "$prev"
+    docker compose up -d --no-deps "$service" || true
+  fi
+  docker compose logs --tail=50 "$service" || true
+  die "$service deploy failed"
+}
+
+deploy_infra() {
+  [ -z "$ref" ] || die "infra takes no argument"
+  log "deploying infra from origin/master"
+  sudo -u "$REPO_USER" git -C "$INFRA_DIR" pull --ff-only origin master
+
+  # Access logs hold IPs (personal data): not world-readable.
+  install -d -m 0750 -o root -g adm "$INFRA_DIR/logs" "$INFRA_DIR/logs/nginx"
+  find "$INFRA_DIR/logs/nginx" -type f -exec chmod 0640 {} +
+  sed "s#__INFRA_DIR__#$INFRA_DIR#g" logrotate/nerdifica-nginx > /etc/logrotate.d/nerdifica-nginx
+  chmod 0644 /etc/logrotate.d/nerdifica-nginx
+  logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1 | grep -q 'rotating pattern: .*/logs/nginx/\*\.log' \
+    || die "logrotate config did not load"
+
+  # Validate the new nginx config before touching the running stack.
+  docker run --rm --network nerdifica_default \
+    -v "$INFRA_DIR/nginx:/etc/nginx/conf.d:ro" \
+    -v "$INFRA_DIR/certbot/conf:/etc/letsencrypt:ro" \
+    -v "$INFRA_DIR/certbot/www:/var/www/certbot:ro" \
+    --tmpfs /var/log/nginx/nerdifica \
+    "$(docker compose config --format json | jq -r .services.nginx.image)" nginx -t -q \
+    || die "nginx config test failed; stack left untouched"
+
+  docker compose pull
+  docker compose up -d --remove-orphans
+  sleep 40
+  if docker compose ps | grep -qi restarting; then
+    docker compose ps
+    docker compose logs --tail=50
+    die "one or more services are crash-looping after deploy"
+  fi
+  ./ensure-cert.sh
+
+  # Keep this script in sync with the repo (root-owned copy, not the repo file).
+  install -m 0755 -o root -g root scripts/nerdifica-deploy /usr/local/sbin/nerdifica-deploy
+  docker image prune -f > /dev/null
+  log "infra deployed at $(sudo -u "$REPO_USER" git -C "$INFRA_DIR" rev-parse HEAD)"
+}
+
+case "$target" in
+  site)  deploy_service site SITE_TAG "$ref" ;;
+  api)   deploy_service api API_TAG "$ref" ;;
+  infra) deploy_infra ;;
+  *)     die "unknown target" ;;
+esac

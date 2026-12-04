@@ -1,0 +1,13 @@
+# /etc/fail2ban/jail.d/nerdifica-sshd.local
+[DEFAULT]
+backend = systemd
+banaction = iptables-multiport
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
+findtime = 10m
+maxretry = 5
+
+[sshd]
+enabled = true
+mode = aggressive

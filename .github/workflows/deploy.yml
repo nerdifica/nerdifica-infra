@@ -3,43 +3,54 @@ name: Deploy infra
 on:
   push:
     branches: [master]
+  pull_request:
+    branches: [master]
 
 concurrency:
-  group: deploy-infra
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && 'deploy-infra' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
-  deploy:
+  validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          command_timeout: 5m
-          script: |
-            set -e
-            sudo -n mkdir -p ${{ secrets.INFRA_DIR }}
-            sudo -n chown -R $(whoami):$(whoami) ${{ secrets.INFRA_DIR }}
-            cd ${{ secrets.INFRA_DIR }}
-            if [ -d .git ]; then
-              git pull origin master
-            else
-              git clone https://github.com/nerdifica/nerdifica-infra.git .
-            fi
-            mkdir -p logs/nginx
-            sed "s#__INFRA_DIR__#$(pwd)#g" logrotate/nerdifica-nginx | sudo -n tee /etc/logrotate.d/nerdifica-nginx > /dev/null
-            sudo -n chmod 0644 /etc/logrotate.d/nerdifica-nginx
-            sudo -n logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1 | grep -q 'rotating pattern: .*/logs/nginx/\*\.log'
-            sudo -n docker compose pull
-            sudo -n docker compose up -d
-            sleep 40
-            if sudo -n docker compose ps | grep -qi restarting; then
-              echo "::error::One or more services are crash-looping after deploy"
-              sudo -n docker compose ps
-              sudo -n docker compose logs --tail=50
-              exit 1
-            fi
-            sudo -n env CERTBOT_EMAIL="${{ secrets.CERTBOT_EMAIL }}" ./ensure-cert.sh
-            sudo -n docker image prune -f
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Shell scripts
+        run: |
+          bash -n ensure-cert.sh scripts/nerdifica-deploy server/bootstrap.sh scripts/check-nginx.sh
+          shellcheck -S warning ensure-cert.sh scripts/nerdifica-deploy server/bootstrap.sh
+      - name: docker compose config
+        run: API_TAG=0 SITE_TAG=0 docker compose config -q
+      - name: nginx -t (with a throwaway certificate and stub upstreams)
+        run: |
+          mkdir -p /tmp/le/live/nerdifica.com /tmp/logs
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=test \
+            -keyout /tmp/le/live/nerdifica.com/privkey.pem -out /tmp/le/live/nerdifica.com/fullchain.pem
+          image=$(API_TAG=0 SITE_TAG=0 docker compose config --format json | jq -r .services.nginx.image)
+          docker run --rm --add-host site:127.0.0.1 --add-host api:127.0.0.1 \
+            -v "$PWD/nginx:/etc/nginx/conf.d:ro" -v /tmp/le:/etc/letsencrypt:ro \
+            -v /tmp/logs:/var/log/nginx/nerdifica "$image" nginx -t
+
+  # The server only accepts "infra" from this key (forced command): it pulls
+  # master, validates nginx, applies the stack and renews the certificate.
+  deploy:
+    needs: validate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy over SSH (pinned host key)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          timeout 10m ssh -i ~/.ssh/deploy_key -o HostKeyAlias=nerdifica-prod \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 \
+            "deploy@$DEPLOY_HOST" infra

@@ -1,0 +1,38 @@
+name: Monitor production
+
+# Every 30 minutes: site up, certificate far from expiry, security headers in
+# place. A failed run emails the repository's admins (GitHub notifications).
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      URL: https://nerdifica.com/pt-br
+      HOST: nerdifica.com
+    steps:
+      - name: Site answers 200
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --retry 2 --retry-delay 10 "$URL")
+          echo "status: $code"; [ "$code" = 200 ]
+      - name: Certificate valid for at least 21 more days
+        run: |
+          end=$(echo | openssl s_client -connect "$HOST:443" -servername "$HOST" 2>/dev/null | openssl x509 -noout -enddate | cut -d= -f2)
+          days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+          echo "expires: $end ($days days)"; [ "$days" -ge 21 ]
+      - name: Security headers present
+        run: |
+          h=$(curl -sI --max-time 20 "$URL" | tr -d '\r' | tr 'A-Z' 'a-z')
+          fail=0
+          for name in strict-transport-security content-security-policy x-content-type-options referrer-policy permissions-policy x-frame-options; do
+            echo "$h" | grep -q "^$name:" && echo "ok   $name" || { echo "MISSING $name"; fail=1; }
+          done
+          echo "$h" | grep -q '^server: nginx/' && { echo "nginx version exposed"; fail=1; }
+          exit $fail
