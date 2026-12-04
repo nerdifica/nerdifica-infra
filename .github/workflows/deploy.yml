@@ -29,7 +29,7 @@ jobs:
           mkdir -p /tmp/le/live/nerdifica.com /tmp/logs
           openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=test \
             -keyout /tmp/le/live/nerdifica.com/privkey.pem -out /tmp/le/live/nerdifica.com/fullchain.pem
-          image=$(API_TAG=0 SITE_TAG=0 docker compose config --images nginx)
+          image=$(API_TAG=0 SITE_TAG=0 docker compose config --format json | jq -r .services.nginx.image)
           docker run --rm --add-host site:127.0.0.1 --add-host api:127.0.0.1 \
             -v "$PWD/nginx:/etc/nginx/conf.d:ro" -v /tmp/le:/etc/letsencrypt:ro \
             -v /tmp/logs:/var/log/nginx/nerdifica "$image" nginx -t

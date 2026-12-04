@@ -98,7 +98,7 @@ deploy_infra() {
     -v "$INFRA_DIR/certbot/conf:/etc/letsencrypt:ro" \
     -v "$INFRA_DIR/certbot/www:/var/www/certbot:ro" \
     --tmpfs /var/log/nginx/nerdifica \
-    "$(docker compose config --images nginx)" nginx -t -q \
+    "$(docker compose config --format json | jq -r .services.nginx.image)" nginx -t -q \
     || die "nginx config test failed; stack left untouched"
 
   docker compose pull
