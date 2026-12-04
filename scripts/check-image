@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# check-image <nginx|certbot|openssl> <image reference>: sanity check that the
+# rebuilt image still runs and still carries the upstream major.minor version
+# (an unexpected jump would mean `apk upgrade` or pip replaced the program).
+set -euo pipefail
+
+[ "$#" -eq 2 ] || { echo "usage: check-image <nginx|certbot|openssl> <image reference>" >&2; exit 1; }
+name=$1
+ref=$2
+[[ "$ref" =~ ^[A-Za-z0-9._/:@-]+$ ]] || { echo "check-image: unexpected reference" >&2; exit 1; }
+
+case "$name" in
+  nginx)   out=$(docker run --rm --entrypoint nginx "$ref" -v 2>&1);        want='^nginx version: nginx/1\.30\.' ;;
+  certbot) out=$(docker run --rm --entrypoint certbot "$ref" --version 2>&1); want='^certbot 5\.10\.' ;;
+  openssl) out=$(docker run --rm --entrypoint openssl "$ref" version 2>&1);   want='^OpenSSL 3\.5\.' ;;
+  *) echo "check-image: unknown image '$name'" >&2; exit 1 ;;
+esac
+echo "$out"
+grep -Eq "$want" <<< "$out" || { echo "check-image: unexpected version for $name" >&2; exit 1; }

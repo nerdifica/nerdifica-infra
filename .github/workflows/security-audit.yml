@@ -321,6 +321,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for wf in security-audit.yml monitor.yml; do
+          for wf in security-audit.yml monitor.yml images.yml; do
             gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable"
           done

@@ -21,9 +21,9 @@ jobs:
       - name: Shell scripts
         run: |
           bash -n ensure-cert.sh scripts/nerdifica-deploy server/bootstrap.sh scripts/check-nginx.sh \
-            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue tests/*.sh
+            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue scripts/scan-image scripts/check-image tests/*.sh
           shellcheck -S warning ensure-cert.sh scripts/nerdifica-deploy server/bootstrap.sh \
-            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue tests/*.sh
+            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue scripts/scan-image scripts/check-image tests/*.sh
       - name: Script tests
         run: bash tests/run.sh
       - name: actionlint (workflows and their shell snippets)
@@ -33,6 +33,15 @@ jobs:
             -color -ignore 'shellcheck reported issue.+:info:'
       - name: docker compose config
         run: API_TAG=0 SITE_TAG=0 docker compose config -q
+      # Everything except our own api/site (pinned by commit tag) must be
+      # pinned by digest, whether upstream or our corrected images.
+      - name: Compose images are pinned by digest
+        run: |
+          unpinned=$(API_TAG=0 SITE_TAG=0 docker compose config --format json \
+            | jq -r '.services[].image // empty' \
+            | grep -Ev '^ghcr\.io/nerdifica/nerdifica-(api|site):[0-9a-f]+$' \
+            | grep -Ev '@sha256:[0-9a-f]{64}$' || true)
+          [ -z "$unpinned" ] || { echo "images without a digest:"; echo "$unpinned"; exit 1; }
       - name: nginx -t (with a throwaway certificate and stub upstreams)
         run: |
           mkdir -p /tmp/le/live/nerdifica.com /tmp/logs
