@@ -1,0 +1,326 @@
+name: Security audit
+
+# Weekly security checks. Findings are kept in one issue labelled
+# "security-audit" (opened on failure, commented while it stays red, closed
+# when the audit is green again). The repository is public: the issue only
+# names the failed checks and links the run, never host details.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Force the report to fail (tests the issue cycle)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: security-audit
+  cancel-in-progress: false
+
+jobs:
+  # Source of truth for what is actually running: asks the server itself.
+  server:
+    # Defense in depth: "deployment: false" may skip the environment's branch
+    # rules, so the job itself only runs from master.
+    if: ${{ github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    # Two attempts of up to 12 min plus the 120 s wait for a running deploy.
+    timeout-minutes: 30
+    # Same secrets as the deploy job, but this is not a deployment.
+    environment:
+      name: production
+      deployment: false
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+      summary: ${{ steps.eval.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit over SSH (pinned host key)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          run_audit() {
+            timeout 12m ssh -i ~/.ssh/deploy_key -o HostKeyAlias=nerdifica-prod \
+              -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 \
+              "deploy@$DEPLOY_HOST" audit > audit.txt
+          }
+          run_audit
+          # A deploy was running while we looked: wait for it and look once more.
+          if grep -qx 'DEPLOY_LOCK_BUSY=1' audit.txt; then
+            echo "deploy in progress on the server; retrying in 120 s"
+            sleep 120
+            run_audit
+          fi
+      # Only image references pinned by digest leave this job.
+      - name: Collect image digests
+        id: images
+        run: |
+          images=$(jq -Rnc '[inputs | select(test("^IMAGE_[A-Z0-9_]+=[a-z0-9._/-]+@sha256:[0-9a-f]{64}$")) | split("=")[1]] | unique' < audit.txt)
+          printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
+      - name: Evaluate
+        id: eval
+        run: |
+          rc=0
+          # Public table: no values, no informational rows.
+          scripts/audit-eval --public < audit.txt > eval.md || rc=$?
+          cat eval.md >> "$GITHUB_STEP_SUMMARY"
+          n=$(sed -n 's/^FAILED=//p' eval.md | tail -n1)
+          if [ "$rc" -eq 0 ]; then
+            summary="todas as verificações do servidor passaram"
+          elif [[ "$n" =~ ^[0-9]+$ ]]; then
+            summary="$n verificações do servidor falharam"
+          else
+            summary="a avaliação do servidor não terminou"
+          fi
+          printf 'summary=%s\n' "$summary" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+  # Scans the exact digests the server is running (reported by the server job).
+  images:
+    needs: [server]
+    if: ${{ always() && needs.server.outputs.images != '' && needs.server.outputs.images != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      summary: ${{ steps.scan.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # nerdifica-site/api are private packages: the repository needs Read
+      # access under the package's "Manage Actions access" (manual step P1).
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+      - name: Trivy (CRITICAL/HIGH with a fix available)
+        id: scan
+        env:
+          IMAGES: ${{ needs.server.outputs.images }}
+        run: |
+          # The log is public: no CVE table, digests or trivy output. Only a
+          # count per severity and a short image name reach the summary; to see
+          # the details run Trivy locally on the digest.
+          total=0
+          bad=0
+          while IFS= read -r ref; do
+            [[ "$ref" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "skipping an unexpected reference"; continue; }
+            total=$((total + 1))
+            name="${ref%%@*}"
+            short="${name##*/}"
+            rm -f trivy.json trivy.err
+            rc=0
+            trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore \
+              --exit-code 1 --format json --output trivy.json "$ref" > /dev/null 2> trivy.err || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              echo "- $short: sem achados" >> "$GITHUB_STEP_SUMMARY"
+            elif [ ! -s trivy.json ] || grep -q FATAL trivy.err; then
+              # Pull or scan error: judged by trivy's own FATAL lines, never by report content.
+              bad=$((bad + 1))
+              echo "- $short: erro ao baixar ou escanear" >> "$GITHUB_STEP_SUMMARY"
+              if grep FATAL trivy.err | grep -Eqi 'denied|unauthorized|403'; then
+                echo "::error::Pull negado: conceda Read ao nerdifica-infra em Package settings > Manage Actions access (passo P1)."
+              fi
+            else
+              bad=$((bad + 1))
+              counts=$(jq -r '[.Results[]?.Vulnerabilities[]?.Severity] | "CRITICAL: \(map(select(. == "CRITICAL")) | length), HIGH: \(map(select(. == "HIGH")) | length)"' trivy.json)
+              echo "- $short: $counts" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < <(jq -r '.[]' <<< "$IMAGES")
+          printf 'summary=%s de %s imagens com achados\n' "$bad" "$total" >> "$GITHUB_OUTPUT"
+          [ "$bad" -eq 0 ] && [ "$total" -gt 0 ]
+
+  # Passive baseline against production: no attack traffic, only what a
+  # normal visit exposes. Rules: .zap/rules.tsv (review after the first run).
+  zap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.zap.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ZAP baseline scan
+        id: zap
+        run: |
+          work="$RUNNER_TEMP/zap"
+          mkdir -p "$work"
+          cp .zap/rules.tsv "$work/rules.tsv"
+          # The container runs as uid 1000.
+          chmod 0777 "$work"
+          rc=0
+          docker run --rm -v "$work:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t https://nerdifica.com/pt-br -c rules.tsv -m 2 -I -J zap.json -r zap.html || rc=$?
+          counts="sem relatório"
+          if [ -f "$work/zap.json" ]; then
+            counts=$(jq -r '[.site[]?.alerts[]?.riskdesc | split(" ")[0]] | group_by(.) | map("\(.[0]): \(length)") | join(", ")' "$work/zap.json")
+            echo "ZAP: ${counts:-nenhum alerta}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf 'summary=%s\n' "${counts:-nenhum alerta}" >> "$GITHUB_OUTPUT"
+          # Only a clean exit with a report passes (1 = FAIL rule, 3 = ZAP error,
+          # 124/125/126/127/137 = timeout, docker or kill all fail).
+          scripts/zap-rc "$rc" "$work/zap.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: zap-report
+          path: ${{ runner.temp }}/zap/zap.html
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Public TLS grade: SSL Labs (testssl.sh as fallback when the API is down)
+  # must be A or better; Mozilla Observatory must be B+ with score >= 80.
+  tls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ format('TLS {0}, Observatory {1}', steps.ssllabs.outputs.grade || steps.testssl.outputs.grade || 'sem nota', steps.observatory.outputs.grade || 'sem nota') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SSL Labs
+        id: ssllabs
+        run: |
+          base='https://api.ssllabs.com/api/v3/analyze?host=nerdifica.com&all=done'
+          unavailable() { echo "SSL Labs indisponível: $1"; echo "unavailable=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          curl -fsS --max-time 60 -o /dev/null "$base&startNew=on" || unavailable "start"
+          deadline=$(( $(date +%s) + 900 ))
+          status=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            sleep 30
+            curl -fsS --max-time 60 -o ssl.json "$base" || continue
+            status=$(jq -r '.status // ""' ssl.json)
+            case "$status" in READY) break ;; ERROR) unavailable "ERROR" ;; esac
+          done
+          [ "$status" = READY ] || unavailable "timeout"
+          # Every endpoint (IPv4 and IPv6) must have a usable grade; the worst counts.
+          jq -e '(.endpoints | type == "array") and (.endpoints | length) > 0' ssl.json > /dev/null             || { echo "SSL Labs: no endpoints in the result"; exit 1; }
+          grades=$(jq -r '.endpoints[] | (.grade // "null")' ssl.json)
+          worst=$(scripts/worst-grade <<< "$grades")             || { echo "SSL Labs: an endpoint has no usable grade"; exit 1; }
+          echo "grade=$worst" >> "$GITHUB_OUTPUT"
+          echo "- SSL Labs: $worst (mínimo A)" >> "$GITHUB_STEP_SUMMARY"
+          scripts/grade-check "$worst" A
+      - name: testssl.sh (fallback)
+        id: testssl
+        if: ${{ steps.ssllabs.outputs.unavailable == '1' }}
+        run: |
+          work="$RUNNER_TEMP/testssl"
+          mkdir -p "$work"
+          chmod 0777 "$work"
+          # testssl.sh 3.2.5; exit status reflects findings, the grade is read from the JSON.
+          docker run --rm -v "$work:/data" \
+            ghcr.io/testssl/testssl.sh@sha256:4f300dd51db6bd523f7c79aff7f5dc9b03faefe56e0822f493c2cecc8680fe25 \
+            --quiet --color 0 --jsonfile /data/testssl.json nerdifica.com:443 > /dev/null || true
+          grade=$(jq -r '[.[] | select(.id == "overall_grade")][0].finding // ""' "$work/testssl.json")
+          [[ "$grade" =~ ^[A-FMT][+-]?$ ]] || { echo "no grade from testssl.sh"; exit 1; }
+          echo "grade=$grade" >> "$GITHUB_OUTPUT"
+          echo "- testssl.sh: $grade (mínimo A)" >> "$GITHUB_STEP_SUMMARY"
+          scripts/grade-check "$grade" A
+      - name: Mozilla Observatory
+        id: observatory
+        if: ${{ always() }}
+        run: |
+          curl -fsS --max-time 120 -X POST -o obs.json 'https://observatory-api.mdn.mozilla.net/api/v2/scan?host=nerdifica.com'
+          grade=$(jq -r '.grade // ""' obs.json)
+          score=$(jq -r '.score // 0' obs.json)
+          [[ "$grade" =~ ^[A-FMT][+-]?$ ]] || { echo "no grade from Observatory"; exit 1; }
+          [[ "$score" =~ ^[0-9]+$ ]] || { echo "no score from Observatory"; exit 1; }
+          echo "grade=$grade" >> "$GITHUB_OUTPUT"
+          echo "- Observatory: $grade, pontuação $score (mínimo B+ e 80)" >> "$GITHUB_STEP_SUMMARY"
+          scripts/grade-check "$grade" B+ && [ "$score" -ge 80 ]
+
+  # One issue for the whole audit; always runs so a red week is never silent.
+  report:
+    needs: [server, images, zap, tls]
+    if: ${{ always() && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Update the security-audit issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SIMULATE: ${{ inputs.simulate_failure }}
+          RES_SERVER: ${{ needs.server.result }}
+          RES_IMAGES: ${{ needs.images.result }}
+          RES_ZAP: ${{ needs.zap.result }}
+          RES_TLS: ${{ needs.tls.result }}
+          SUM_SERVER: ${{ needs.server.outputs.summary }}
+          SUM_IMAGES: ${{ needs.images.outputs.summary }}
+          SUM_ZAP: ${{ needs.zap.outputs.summary }}
+          SUM_TLS: ${{ needs.tls.outputs.summary }}
+        run: |
+          body=$(mktemp)
+          status=pass
+          {
+            echo "A auditoria semanal de segurança encontrou problemas."
+            echo
+            for job in server images zap tls; do
+              up=${job^^}
+              res_var="RES_$up"; sum_var="SUM_$up"
+              res=${!res_var}; sum=${!sum_var:-}
+              line="- **$job**: $res"
+              [ -z "$sum" ] || line+=" ($sum)"
+              echo "$line"
+              [ "$res" = success ] || status=fail
+            done
+            [ "$SIMULATE" != true ] || echo "- **simulação**: falha forçada (simulate_failure)"
+            echo
+            echo "Detalhes: $RUN_URL"
+            echo
+            echo "Imagem própria com CVE: Dependabot ou commit vazio no master do repositório da imagem."
+            echo "Imagem de terceiros: PR do Dependabot no docker-compose. Nunca refazer o build do mesmo sha."
+          } > "$body"
+          [ "$SIMULATE" != true ] || status=fail
+          scripts/security-issue "$status" "$body"
+          [ "$status" = pass ]
+
+  # GitHub disables scheduled workflows after 60 days without repository
+  # activity; re-enabling them from the schedule keeps both crons alive.
+  keepalive:
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable the scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in security-audit.yml monitor.yml; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable"
+          done

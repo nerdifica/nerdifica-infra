@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# grade-check <obtained> <minimum>: exit 0 when the letter grade is at least
+# the minimum, 1 otherwise. Scale: A+ > A > A- > B+ > B > B- > C+ > C > C- >
+# D+ > D > D- > E > F. T, M, empty or unknown grades always fail.
+set -euo pipefail
+
+[ "$#" -eq 2 ] || { echo "usage: grade-check <obtained> <minimum>" >&2; exit 1; }
+
+scale=(F E D- D D+ C- C C+ B- B B+ A- A A+)
+rank() { # grade -> position in the scale, or -1
+  local i
+  for i in "${!scale[@]}"; do
+    if [ "${scale[$i]}" = "$1" ]; then echo "$i"; return; fi
+  done
+  echo -1
+}
+
+got="$(rank "$1")"
+min="$(rank "$2")"
+[ "$got" -ge 0 ] && [ "$min" -ge 0 ] && [ "$got" -ge "$min" ]

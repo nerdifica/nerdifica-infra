@@ -53,7 +53,9 @@ fi
 # reusing the name, which nginx.conf doesn't know to look for).
 primary_domain="${domains[0]}"
 cert_path="./certbot/conf/live/$primary_domain/fullchain.pem"
-if [ -f "$cert_path" ] && openssl x509 -in "$cert_path" -noout -issuer 2>/dev/null | grep -q "CN *= *localhost"; then
+cert_issuer=""
+if [ -f "$cert_path" ]; then cert_issuer="$(openssl x509 -in "$cert_path" -noout -issuer 2>/dev/null || true)"; fi
+if grep -q "CN *= *localhost" <<< "$cert_issuer"; then
   echo "### Clearing the dummy certificate so certbot can create a real lineage ..."
   docker compose run --rm --entrypoint "\
     rm -rf /etc/letsencrypt/live/$primary_domain \

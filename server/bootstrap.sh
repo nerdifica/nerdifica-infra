@@ -21,10 +21,10 @@ ADMIN_PUB="${2:-}"
 
 step() { echo; echo "### $*"; }
 
-step "packages (fail2ban, auditd, ufw, jq)"
+step "packages (fail2ban, auditd, ufw, jq, lynis)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends fail2ban auditd ufw jq > /dev/null
+apt-get install -y -qq --no-install-recommends fail2ban auditd ufw jq lynis > /dev/null
 
 step "docker daemon defaults"
 install -m 0644 "$HERE/daemon.json" /etc/docker/daemon.json

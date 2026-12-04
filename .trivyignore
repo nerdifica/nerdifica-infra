@@ -1,0 +1,4 @@
+# Accepted vulnerabilities for the weekly image scan (aquasecurity/trivy).
+# One per line, with the reason and an expiry so it gets reviewed:
+#   CVE-XXXX-XXXXX exp:AAAA-MM-DD   # motivo
+# Keep this file empty of entries unless a finding is understood and accepted.

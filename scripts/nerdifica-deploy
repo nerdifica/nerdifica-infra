@@ -12,6 +12,9 @@
 #   site <40-hex commit sha>   pull and restart the site at that image tag
 #   api  <40-hex commit sha>   pull and restart the api at that image tag
 #   infra                      git pull master and apply the whole stack
+#   audit                      read-only security report (KEY=VALUE lines):
+#                              no lock, no writes, reads only API_TAG/SITE_TAG
+#                              from .env; takes no argument
 set -euo pipefail
 umask 022
 
@@ -21,6 +24,154 @@ ENV_FILE="$INFRA_DIR/.env"
 
 log() { echo "$*"; logger -t nerdifica-deploy -- "$*" || true; }
 die() { log "ERROR: $*"; exit 1; }
+
+# --- audit begin
+# Read-only report for the weekly security audit. It never takes the deploy
+# lock (it only probes it), never writes, and reads from .env only the two
+# image tags. Every collector tolerates failure and reports "unknown".
+emit() { # KEY VALUE: one KEY=VALUE line; the value is restricted to a safe charset
+  local v=${2-}
+  v=${v//[^A-Za-z0-9._:@\/,+-]/_}
+  printf '%s=%s\n' "$1" "${v:-unknown}"
+}
+flag() { if "$@" > /dev/null 2>&1; then echo 1; else echo 0; fi; }
+count_keys() { # file [pattern]: non-comment lines (optionally only those matching)
+  [ -r "$1" ] || { echo 0; return; }
+  if [ -n "${2:-}" ]; then grep -cE "$2" "$1" || true; else grep -cEv '^[[:space:]]*(#|$)' "$1" || true; fi
+}
+
+env_tag() { # API_TAG | SITE_TAG
+  case "$1" in API_TAG|SITE_TAG) ;; *) echo none; return ;; esac
+  local v
+  v="$(grep -E "^$1=" "$ENV_FILE" 2> /dev/null | tail -n1 | cut -d= -f2- || true)"
+  echo "${v:-none}"
+}
+
+# Parsers (stdin -> stdout), kept apart from the collectors so tests can feed
+# them real command output.
+parse_ufw_allow_in() { # `ufw status [verbose]`: IPv4 allow rules, numeric order
+  awk '/\(v6\)/ { next } $2 == "ALLOW" { print $1 }' | sort -t/ -k1,1n -k2,2 -u | paste -sd, -
+}
+parse_sshd_value() { # KEY; `sshd -T`. List options (allowusers) come one value per line.
+  awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); gsub(/ /, ","); v = v (v == "" ? "" : ",") $0 } END { print v }'
+}
+parse_apt_check() { # apt-check stderr "<updates>;<security>" -> "N M" or "unknown unknown"
+  local out
+  out="$(tail -n1)"
+  if [[ "$out" =~ ^([0-9]+)\;([0-9]+)$ ]]; then echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"; else echo "unknown unknown"; fi
+}
+count_audit_rules() { # `auditctl -l`: rules loaded ("No rules" counts as 0)
+  grep -cvE '^(No rules)?$' || true
+}
+container_image_digest() { # container id -> repo@sha256:... of its image, or unknown
+  local img
+  img="$(docker inspect -f '{{.Image}}' "$1" 2> /dev/null)" || { echo unknown; return; }
+  docker image inspect -f '{{index .RepoDigests 0}}' "$img" 2> /dev/null || echo unknown
+}
+
+run_audit() {
+  local tmp="" n out k s svc id total forced lock_busy=0 up_secs
+  tmp="$(mktemp)"
+  trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+  cd "$INFRA_DIR" 2> /dev/null || true
+
+  emit AUDIT_VERSION 1
+
+  out="$(ufw status 2> /dev/null || true)"
+  emit UFW_ACTIVE "$([[ "$out" == "Status: active"* ]] && echo 1 || echo 0)"
+  emit UFW_ALLOW_IN "$(parse_ufw_allow_in <<< "$out")"
+  emit FAIL2BAN_ACTIVE "$(flag systemctl is-active --quiet fail2ban)"
+  emit FAIL2BAN_SSHD_JAIL "$(flag fail2ban-client status sshd)"
+  emit AUDITD_ACTIVE "$(flag systemctl is-active --quiet auditd)"
+  emit AUDIT_RULES_LOADED "$(auditctl -l 2> /dev/null | count_audit_rules)"
+  emit IMDS_BLOCKED "$(flag iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP)"
+  emit IMDS_UNIT_ACTIVE "$(flag systemctl is-active --quiet nerdifica-block-imds.service)"
+
+  out="$(sshd -T 2> /dev/null || true)"
+  for k in permitrootlogin passwordauthentication kbdinteractiveauthentication \
+           allowtcpforwarding x11forwarding allowusers maxauthtries; do
+    # sshd -T may print list options (allowusers) one value per line: join them.
+    n="$(parse_sshd_value "$k" <<< "$out")"
+    emit "SSHD_${k^^}" "${n:-unknown}"
+  done
+
+  emit AUTHORIZED_KEYS_UBUNTU "$(count_keys /home/ubuntu/.ssh/authorized_keys)"
+  total="$(count_keys /home/deploy/.ssh/authorized_keys)"
+  forced="$(count_keys /home/deploy/.ssh/authorized_keys '^command="sudo -n /usr/local/sbin/nerdifica-deploy')"
+  emit AUTHORIZED_KEYS_DEPLOY "$total"
+  emit DEPLOY_KEY_FORCED "$([ "$total" -ge 1 ] && [ "$forced" = "$total" ] && echo 1 || echo 0)"
+
+  if [ -f /var/run/reboot-required ]; then
+    emit REBOOT_REQUIRED 1
+    emit REBOOT_REQUIRED_AGE_H "$(( ($(date +%s) - $(stat -c %Y /var/run/reboot-required)) / 3600 ))"
+  else
+    emit REBOOT_REQUIRED 0
+    emit REBOOT_REQUIRED_AGE_H 0
+  fi
+  # apt-check prints "<updates>;<security updates>" on stderr.
+  out="$(/usr/lib/update-notifier/apt-check 2>&1 > /dev/null || true)"
+  read -r n k <<< "$(parse_apt_check <<< "$out")"
+  emit UPDATES_PENDING "$n"
+  emit UPDATES_SECURITY_PENDING "$k"
+  emit UNATTENDED_TIMER_ACTIVE "$(flag systemctl is-active --quiet apt-daily-upgrade.timer)"
+
+  emit KERNEL "$(uname -r || echo unknown)"
+  up_secs="$(awk '{print int($1 / 86400)}' /proc/uptime 2> /dev/null || echo unknown)"
+  emit UPTIME_DAYS "$up_secs"
+
+  # Only the two image tags are read from .env (grep -E '^(API|SITE)_TAG='):
+  # it holds nothing else we may print.
+  emit API_TAG "$(env_tag API_TAG)"
+  emit SITE_TAG "$(env_tag SITE_TAG)"
+
+  for svc in $(docker compose config --services 2> /dev/null | sort || true); do
+    s="${svc^^}"; s="${s//-/_}"
+    id="$(docker compose ps -a -q "$svc" 2> /dev/null | head -n1 || true)"
+    emit "CONTAINER_${s}_STATE" "$([ -n "$id" ] && docker inspect -f '{{.State.Status}}' "$id" 2> /dev/null || echo missing)"
+    emit "CONTAINER_${s}_HEALTH" "$([ -n "$id" ] && docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2> /dev/null || echo unknown)"
+    emit "CONTAINER_${s}_EXIT" "$([ -n "$id" ] && docker inspect -f '{{.State.ExitCode}}' "$id" 2> /dev/null || echo unknown)"
+    emit "IMAGE_${s}" "$([ -n "$id" ] && container_image_digest "$id" || echo unknown)"
+  done
+
+  emit DISK_ROOT_USED_PCT "$(df --output=pcent / 2> /dev/null | tail -n1 | tr -dc '0-9' || echo unknown)"
+  emit MEM_AVAILABLE_MB "$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo 2> /dev/null || echo unknown)"
+  emit SWAP_USED_MB "$(free -m 2> /dev/null | awk '/^Swap:/ {print $3}' || echo unknown)"
+
+  # Lynis output is never printed (the CI log is public): only the numbers below.
+  if command -v lynis > /dev/null 2>&1; then
+    local rc=0
+    # cd / so Lynis never picks up files from the current directory.
+    (cd / && timeout 600 nice -n 19 ionice -c3 lynis audit system --quick --no-colors --no-log --report-file "$tmp") > /dev/null 2>&1 || rc=$?
+    emit LYNIS_VERSION "$(grep -m1 '^lynis_version=' "$tmp" 2> /dev/null | cut -d= -f2 || echo unknown)"
+    emit LYNIS_HARDENING_INDEX "$(grep -m1 '^hardening_index=' "$tmp" 2> /dev/null | cut -d= -f2 || echo unknown)"
+    emit LYNIS_WARNINGS "$(grep -c '^warning\[\]=' "$tmp" 2> /dev/null || true)"
+    if [ "$rc" -eq 124 ]; then emit LYNIS_STATUS timeout
+    elif grep -q '^hardening_index=' "$tmp" 2> /dev/null; then emit LYNIS_STATUS ok
+    else emit LYNIS_STATUS missing; fi
+  else
+    emit LYNIS_VERSION unknown
+    emit LYNIS_HARDENING_INDEX unknown
+    emit LYNIS_WARNINGS unknown
+    emit LYNIS_STATUS missing
+  fi
+
+  # Probe the deploy lock without taking it or waiting for it.
+  if [ -e /run/lock/nerdifica-deploy.lock ] && exec 8< /run/lock/nerdifica-deploy.lock; then
+    if flock -n 8; then flock -u 8; else lock_busy=1; fi
+    exec 8<&-
+  fi
+  emit DEPLOY_LOCK_BUSY "$lock_busy"
+
+  emit AUDIT_END 1
+}
+# --- audit end
+
+# `audit` is dispatched before the deploy lock and before any .env change.
+first="${1:-}"
+if [ "${first%% *}" = audit ]; then
+  { [ "$#" -eq 1 ] && [ "$first" = audit ]; } || die "audit takes no argument"
+  run_audit; exit 0
+fi
 
 # One deploy at a time (site, api and infra pipelines can overlap).
 exec 9>/run/lock/nerdifica-deploy.lock
@@ -89,7 +240,8 @@ deploy_infra() {
   find "$INFRA_DIR/logs/nginx" -type f -exec chmod 0640 {} +
   sed "s#__INFRA_DIR__#$INFRA_DIR#g" logrotate/nerdifica-nginx > /etc/logrotate.d/nerdifica-nginx
   chmod 0644 /etc/logrotate.d/nerdifica-nginx
-  logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1 | grep -q 'rotating pattern: .*/logs/nginx/\*\.log' \
+  { lr_out="$(logrotate -d /etc/logrotate.d/nerdifica-nginx 2>&1)" \
+      && grep -q 'rotating pattern: .*/logs/nginx/\*\.log' <<< "$lr_out"; } \
     || die "logrotate config did not load"
 
   # Validate the new nginx config before touching the running stack.
@@ -104,7 +256,7 @@ deploy_infra() {
   docker compose pull
   docker compose up -d --remove-orphans
   sleep 40
-  if docker compose ps | grep -qi restarting; then
+  if grep -qi restarting <<< "$(docker compose ps)"; then
     docker compose ps
     docker compose logs --tail=50
     die "one or more services are crash-looping after deploy"
