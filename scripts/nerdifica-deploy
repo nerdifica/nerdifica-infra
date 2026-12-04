@@ -70,9 +70,9 @@ container_image_digest() { # container id -> repo@sha256:... of its image, or un
 }
 
 run_audit() {
-  local tmp="" n out k s svc id total forced lock_busy=0 up_secs
-  tmp="$(mktemp)"
-  trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+  local n out k s svc id total forced lock_busy=0 up_secs
+  AUDIT_TMP="$(mktemp)"
+  trap 'rm -f -- "${AUDIT_TMP:-}"' EXIT
   cd "$INFRA_DIR" 2> /dev/null || true
 
   emit AUDIT_VERSION 1
@@ -141,12 +141,12 @@ run_audit() {
   if command -v lynis > /dev/null 2>&1; then
     local rc=0
     # cd / so Lynis never picks up files from the current directory.
-    (cd / && timeout 600 nice -n 19 ionice -c3 lynis audit system --quick --no-colors --no-log --report-file "$tmp") > /dev/null 2>&1 || rc=$?
-    emit LYNIS_VERSION "$(grep -m1 '^lynis_version=' "$tmp" 2> /dev/null | cut -d= -f2 || echo unknown)"
-    emit LYNIS_HARDENING_INDEX "$(grep -m1 '^hardening_index=' "$tmp" 2> /dev/null | cut -d= -f2 || echo unknown)"
-    emit LYNIS_WARNINGS "$(grep -c '^warning\[\]=' "$tmp" 2> /dev/null || true)"
+    (cd / && timeout 600 nice -n 19 ionice -c3 lynis audit system --quick --no-colors --no-log --report-file "$AUDIT_TMP") > /dev/null 2>&1 || rc=$?
+    emit LYNIS_VERSION "$(grep -m1 '^lynis_version=' "$AUDIT_TMP" 2> /dev/null | cut -d= -f2 || echo unknown)"
+    emit LYNIS_HARDENING_INDEX "$(grep -m1 '^hardening_index=' "$AUDIT_TMP" 2> /dev/null | cut -d= -f2 || echo unknown)"
+    emit LYNIS_WARNINGS "$(grep -c '^warning\[\]=' "$AUDIT_TMP" 2> /dev/null || true)"
     if [ "$rc" -eq 124 ]; then emit LYNIS_STATUS timeout
-    elif grep -q '^hardening_index=' "$tmp" 2> /dev/null; then emit LYNIS_STATUS ok
+    elif grep -q '^hardening_index=' "$AUDIT_TMP" 2> /dev/null; then emit LYNIS_STATUS ok
     else emit LYNIS_STATUS missing; fi
   else
     emit LYNIS_VERSION unknown
