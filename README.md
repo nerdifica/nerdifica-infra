@@ -17,8 +17,8 @@ Repositórios relacionados:
 
 ## Visão geral
 
-Um único servidor (AWS Lightsail, Ubuntu, 512 MB de RAM mais swap) roda tudo com `docker compose` em
-`/opt/nerdifica`, que é um clone deste repositório (branch `master`).
+Um único servidor (Ubuntu) roda tudo com `docker compose` em `/opt/nerdifica`, que é um clone deste
+repositório (branch `master`).
 
 ```mermaid
 flowchart LR
@@ -39,6 +39,8 @@ flowchart LR
 
 As imagens de terceiros são atualizadas pelo Dependabot (PRs no `docker-compose.yml`). As imagens
 próprias são privadas no GHCR.
+
+O deploy usa o segredo `DEPLOY_SSH_KEY`, o segredo `DEPLOY_KNOWN_HOSTS` e a variável `DEPLOY_HOST`, todos no ambiente `production` do GitHub.
 
 Os contêineres usam endurecimento padrão (ver `docker-compose.yml`): `no-new-privileges`, todas as
 capabilities removidas (o nginx e o certbot recuperam só as necessárias), limite de processos, limite de
@@ -65,7 +67,7 @@ rotação dos logs do Docker (3 arquivos de 10 MB).
 ## nginx e TLS
 
 - TLS 1.2 e 1.3 no perfil "intermediate" da Mozilla (só cifras AEAD), sem tíquetes de sessão e sem versão do
-  nginx nos cabeçalhos. Nota atual no SSL Labs: A+.
+  nginx nos cabeçalhos.
 - Cabeçalhos de segurança em `nginx/security-headers.inc`: HSTS (um ano, `includeSubDomains`), CSP com o que
   não afeta anúncios (`frame-ancestors`, `base-uri`, `object-src`, `form-action`), `X-Frame-Options`,
   `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, COOP e `X-Permitted-Cross-Domain-Policies`.
@@ -111,7 +113,7 @@ O `deploy.yml` roda em todo pull request (só o job `validate`, sem publicar nad
 
 - Pelo Git: `git revert` do commit problemático em `master`, via PR. O pipeline publica de novo.
 - Site ou API: o servidor já volta sozinho se o novo contêiner não ficar saudável. Para voltar manualmente a
-  uma versão anterior, execute no servidor `nerdifica-deploy site <sha>` (ou `api <sha>`) com o SHA bom;
+  uma versão anterior, execute no servidor `sudo /usr/local/sbin/nerdifica-deploy site <sha>` (ou `api <sha>`) com o SHA bom;
   as imagens por SHA continuam no GHCR.
 - Infra: `git revert` em `master`. O deploy seguinte reaplica a configuração.
 
@@ -119,7 +121,7 @@ O `deploy.yml` roda em todo pull request (só o job `validate`, sem publicar nad
 
 A variável `NUXT_CSP_MODE` é lida do `.env` do servidor pelo `docker-compose.yml` e repassada ao contêiner
 `site`: `report-only` (padrão quando ausente), `enforce` ou `off`. Não precisa de rebuild. Para trocar,
-altere o valor no `.env` e rode `docker compose up -d site` no diretório da pilha. Os relatórios de
+edite o valor no `.env` (`sudo`, arquivo só de root) e rode `sudo docker compose up -d site` em `/opt/nerdifica`. Os relatórios de
 violação chegam em `/_csp-report` e saem no log do contêiner `site`. Os critérios para passar para `enforce`
 estão no README do `nerdifica-site`.
 
@@ -135,14 +137,11 @@ issue com o rótulo `security-audit` é aberta (ou comentada) enquanto algo falh
 auditoria volta ao verde. Os detalhes, as faixas de aceitação e como tratar um achado estão em
 [`server/README.md`](server/README.md#auditoria-semanal-de-segurança).
 
-Também estão ativos neste repositório: secret scanning com push protection, Dependabot (atualizações de
-segurança e semanais) e um ruleset em `master` que impede apagar a branch e fazer force push.
+O repositório tem secret scanning com push protection e proteção da branch master.
 
-## Imagens de terceiros corrigidas
+## Imagens de terceiros
 
-Existe um trabalho em andamento (PR separado) com imagens corrigidas de nginx, certbot e openssl, para
-tratar CVEs de gravidade alta apontadas pela auditoria. Quando for integrado, o `docker-compose.yml`
-passará a usar essas imagens e esta seção será atualizada.
+A atualização das imagens de terceiros é feita pelo Dependabot e por imagens corrigidas mantidas neste repositório.
 
 ## Testes
 
