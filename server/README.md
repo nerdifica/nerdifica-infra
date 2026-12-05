@@ -136,8 +136,8 @@ Workflow `.github/workflows/images.yml`:
   `validate` (`nginx -t` com a imagem nova, digests, testes). O resultado fica
   no commit e na aba Actions (run "Deploy infra", evento `workflow_dispatch`),
   **não** na lista de checks do PR. O GitHub também cria no PR um run "Deploy
-  infra" (evento `pull_request`) parado em "aprovação necessária", porque o PR
-  foi aberto por um bot; *Approve and run* faz o `validate` aparecer no PR.
+  infra" (evento `pull_request`) sem nenhum job, que fica como "aprovação
+  necessária" ou falha (o PR foi aberto por bot): pode ser ignorado.
   **Produção só muda no merge desse PR**, que dispara o deploy `infra`. O
   primeiro PR automático foi o #14 (imagens `20261205-b8f6acf-47565974992-1`,
   mesclado em 05/12/2026). Requer, em Settings → Actions → General do

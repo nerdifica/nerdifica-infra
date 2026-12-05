@@ -131,7 +131,7 @@ jobs:
   # images just published. Production only changes when that PR is merged.
   # Pushes made with GITHUB_TOKEN do not start pull_request workflows, so the
   # job dispatches deploy.yml (validate only, deploy needs a push) on the PR
-  # branch; its checks show up on the PR.
+  # branch; its result is on the commit / Actions tab, not in the PR checks.
   propose-update:
     needs: publish
     if: ${{ github.repository == 'nerdifica/nerdifica-infra' && github.ref == 'refs/heads/master' }}
