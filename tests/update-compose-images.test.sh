@@ -54,7 +54,7 @@ assert_eq "reference of another image -> exit 2" "2" "$?"
 assert_eq "trailing junk -> exit 2" "2" "$?"
 "$S" "$tmp/compose.yml" "nginx=$new_nginx" "certbot=ghcr.io/nerdifica/certbot:latest" 2> /dev/null
 assert_eq "one bad argument among good ones -> exit 2" "2" "$?"
-assert_eq "file unchanged after rejections""" "$(diff "$tmp/orig.yml" "$tmp/compose.yml")"
+assert_eq "file unchanged after rejections" "" "$(diff "$tmp/orig.yml" "$tmp/compose.yml")"
 
 # compose that does not match expectations
 grep -v 'nerdifica/nginx:' "$tmp/orig.yml" > "$tmp/nonginx.yml"
