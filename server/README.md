@@ -125,6 +125,18 @@ Workflow `.github/workflows/images.yml`:
   tag nunca é sobrescrita (regra "nunca refazer o build do mesmo sha"); a
   reconstrução semanal gera tag e digest novos. O digest publicado aparece no
   summary do run, no formato pronto para o compose.
+- Depois de publicar as três, o job `propose-update` troca as linhas `image:`
+  de `nginx`, `certbot` e `cert-init` no `docker-compose.yml`
+  (`scripts/update-compose-images`, que só aceita `ghcr.io/nerdifica/<nome>:<tag>@sha256:<digest>`
+  e muda o arquivo inteiro ou nada) e abre o PR **"Adotar as imagens
+  corrigidas da semana"** na branch `bot/imagens-corrigidas`. Se o PR ainda
+  estiver aberto na semana seguinte, ele é atualizado (force push), não
+  duplicado. Push com `GITHUB_TOKEN` não dispara `pull_request`, então o job
+  dispara o `deploy.yml` por `workflow_dispatch` na branch do PR: roda só o
+  `validate` (`nginx -t` com a imagem nova, digests, testes), e o resultado
+  aparece no PR. **Produção só muda no merge desse PR**, que dispara o deploy
+  `infra`. Requer, em Settings → Actions → General do repositório (e da org),
+  "Allow GitHub Actions to create and approve pull requests".
 
 ### Visibilidade: pacotes públicos
 
@@ -152,9 +164,8 @@ leitura concedida ao repositório.)
    O job `validate` do deploy roda `nginx -t` com a imagem do compose e exige
    digest em tudo que não é api/site, então o PR só fica verde se a imagem
    puxar sem login.
-4. Depois disso o Dependabot (`docker` em `/images/*`) mantém os `FROM`; o
-   digest do compose é atualizado à mão a cada reconstrução que se queira
-   adotar.
+4. Depois disso o Dependabot (`docker` em `/images/*`) mantém os `FROM`, e
+   cada reconstrução chega como PR do job `propose-update` (ver acima).
 
 Por que o compose não muda neste PR: o digest só existe depois da primeira
 publicação, e um placeholder quebraria o CI e a produção.
@@ -162,18 +173,16 @@ publicação, e um placeholder quebraria o CI e a produção.
 ### Cuidados adicionais
 
 - **Arquitetura.** O CI builda para a arquitetura do runner (amd64); sem
-  qemu/buildx não há imagem multi-arch. Nada no repositório declara a
-  arquitetura do servidor. Pendência explícita: confirmar que o servidor é
-  amd64 (`uname -m` deve responder `x86_64`) antes de trocar o compose; se for
-  arm64, a imagem não roda lá e é preciso um build multi-arch.
+  qemu/buildx não há imagem multi-arch. O servidor é `x86_64` (conferido em
+  04/12/2026). Se um dia migrar para arm64, é preciso um build multi-arch.
 - **Permissões dos pacotes.** Depois do primeiro push, em cada pacote
   (Package settings, Manage Actions access) deixar acesso de escrita só para
   este repositório, sem usuários ou outros repositórios, para que apenas o job
   `publish` consiga publicar.
 - **Dependabot e as tags novas.** Depois da troca do compose, a tag
   `AAAAMMDD-sha7-runid-tentativa` não é semver e o Dependabot pode não
-  entendê-la; o digest do compose é atualizado à mão a partir do summary do
-  run. O Dependabot segue valendo para os `FROM` em `images/*`.
+  entendê-la, por isso quem atualiza o compose é o job `propose-update`. O
+  Dependabot segue valendo para os `FROM` em `images/*`.
 - **Execução manual.** `workflow_dispatch` fora do `master` só faz build e
   scan (job `scan`), em grupo de concurrency próprio por branch; nunca publica.
 - **Melhoria futura (não implementada).** Attestation de proveniência

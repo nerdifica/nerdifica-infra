@@ -34,6 +34,18 @@ assert_contains "publish runs from master only" "$yml" "github.ref == 'refs/head
 assert_contains "tag is unique per run" "$yml" '${SHA::7}-${RUN_ID}-${ATTEMPT}'
 assert_contains "pushed digest reaches the summary" "$yml" '$GITHUB_STEP_SUMMARY'
 assert_not_contains "no mutable latest tag" "$yml" ":latest"
+# propose-update: a PR moves the compose to the new images, never a direct push
+assert_eq "contents: write only once (propose-update job)" "1" "$(grep -c 'contents: write' "$WF")"
+propose_perm=$(awk '/^  propose-update:/{p=1} p&&/contents: write/{print "yes"; exit}' "$WF")
+assert_eq "contents: write belongs to propose-update" "yes" "$propose_perm"
+assert_contains "propose-update waits for every publish leg" "$yml" "needs: publish"
+assert_contains "compose edited by the tested script" "$yml" 'scripts/update-compose-images docker-compose.yml'
+assert_contains "pushes only the bot branch" "$yml" 'git push --force origin "$BRANCH"'
+assert_contains "bot branch name" "$yml" "BRANCH: bot/imagens-corrigidas"
+assert_not_contains "never pushes master" "$yml" "push origin master"
+assert_contains "validation dispatched on the PR branch" "$yml" 'gh workflow run deploy.yml --ref "$BRANCH"'
+assert_contains "deploy.yml accepts the dispatch" "$(<"$ROOT/.github/workflows/deploy.yml")" "workflow_dispatch:"
+assert_contains "deploy job still needs a push" "$(<"$ROOT/.github/workflows/deploy.yml")" "if: github.event_name == 'push'"
 assert_contains "scan gate: critical/high with fix" "$(<"$ROOT/scripts/scan-image")" "--severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore-images.yaml"
 assert_contains "keepalive re-enables images.yml" "$(<"$ROOT/.github/workflows/security-audit.yml")" "images.yml"
 # secrets/external data never interpolated into run: blocks
