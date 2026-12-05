@@ -69,7 +69,7 @@ services:
   # ssl_certificate file) and crash-loops under `restart: unless-stopped`.
   cert-init:
     <<: *hardening
-    image: alpine/openssl:3.5.9@sha256:b5d60ce9b9a318fa4efda9b0cd2111fa1e536342072885e8e2ce37c40f653ed9
+    image: ghcr.io/nerdifica/openssl:20261204-b05a1c2-47442956676-1@sha256:041a24f17d13fcfac3fbbcd69dad0f10c9dc3f51954cf1f22255cff6e49e3a22
     cap_add:
       - DAC_OVERRIDE
     mem_limit: 64m
@@ -84,7 +84,7 @@ services:
 
   nginx:
     <<: *hardening
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    image: ghcr.io/nerdifica/nginx:20261204-b05a1c2-47442956676-1@sha256:f9e3504f268310a1131fa3cd6fbf18b654ce82c18a2e7c411ad849c76e3398c7
     restart: unless-stopped
     # Master runs as root to bind 80/443 and read the certificates, workers
     # drop to the nginx user. Everything else stays dropped.
@@ -154,7 +154,7 @@ services:
 
   certbot:
     <<: *hardening
-    image: certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
+    image: ghcr.io/nerdifica/certbot:20261204-b05a1c2-47442956676-1@sha256:485a1656db95cf8ef4c6bb258a535b4c4f7c7b265020bd0308ee6a2d661b41fd
     restart: unless-stopped
     cap_add:
       - CHOWN

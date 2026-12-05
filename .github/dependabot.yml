@@ -12,6 +12,11 @@ updates:
   - package-ecosystem: docker
     directory: "/images/nginx"
     schedule: { interval: weekly }
+    # Stay on the nginx stable branch (even minor); odd minors are mainline
+    # and scripts/check-image only accepts 1.30.x.
+    ignore:
+      - dependency-name: nginx
+        versions: [">=1.31"]
   - package-ecosystem: docker
     directory: "/images/certbot"
     schedule: { interval: weekly }
