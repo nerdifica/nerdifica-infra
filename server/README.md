@@ -133,10 +133,16 @@ Workflow `.github/workflows/images.yml`:
   estiver aberto na semana seguinte, ele é atualizado (force push), não
   duplicado. Push com `GITHUB_TOKEN` não dispara `pull_request`, então o job
   dispara o `deploy.yml` por `workflow_dispatch` na branch do PR: roda só o
-  `validate` (`nginx -t` com a imagem nova, digests, testes), e o resultado
-  aparece no PR. **Produção só muda no merge desse PR**, que dispara o deploy
-  `infra`. Requer, em Settings → Actions → General do repositório (e da org),
-  "Allow GitHub Actions to create and approve pull requests".
+  `validate` (`nginx -t` com a imagem nova, digests, testes). O resultado fica
+  no commit e na aba Actions (run "Deploy infra", evento `workflow_dispatch`),
+  **não** na lista de checks do PR. O GitHub também cria no PR um run "Deploy
+  infra" (evento `pull_request`) sem nenhum job, que fica como "aprovação
+  necessária" ou falha (o PR foi aberto por bot): pode ser ignorado.
+  **Produção só muda no merge desse PR**, que dispara o deploy `infra`. O
+  primeiro PR automático foi o #14 (imagens `20261205-b8f6acf-47565974992-1`,
+  mesclado em 05/12/2026). Requer, em Settings → Actions → General do
+  repositório (e da org), "Allow GitHub Actions to create and approve pull
+  requests". Na org ela está ligada; entre os repositórios, só aqui.
 
 ### Visibilidade: pacotes públicos
 
