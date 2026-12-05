@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # scan-image <image reference>: Trivy gate for the rebuilt third-party images.
 # Fails on any CRITICAL/HIGH finding that has a fix available, honoring
-# .trivyignore-images.yaml (a separate file: the weekly security-audit reads
-# .trivyignore, so exceptions for these images never hide findings in api/site). The images are public
+# .trivyignore-images.yaml (a separate file: the weekly security-audit applies
+# it only to these images and scans api/site with .trivyignore, so exceptions
+# for these images never hide findings in api/site). The images are public
 # upstream images plus patches, so the full table is printed to the log.
 set -euo pipefail
 
