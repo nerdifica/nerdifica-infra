@@ -171,9 +171,11 @@ jobs:
           git switch -c "$BRANCH"
           git commit -q -m "Imagens corrigidas de $(date -u +%Y-%m-%d)" -- docker-compose.yml
           git push --force origin "$BRANCH"
-          body="Troca no \`docker-compose.yml\` as imagens corrigidas (nginx, certbot e openssl) pelas publicadas em $RUN_URL, que já passaram pelo Trivy (CRITICAL/HIGH com correção).
-
-          O merge faz o deploy (\`docker compose up -d\` no servidor). Sem merge, produção continua nas imagens atuais. Se outra reconstrução sair antes do merge, este PR é atualizado."          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+          # shellcheck disable=SC2016 # backticks are markdown, not commands
+          body=$(printf '%s\n\n%s\n' \
+            "Troca no docker-compose.yml as imagens corrigidas (nginx, certbot e openssl) pelas publicadas em $RUN_URL, que já passaram pelo Trivy (CRITICAL/HIGH com correção)." \
+            'O merge faz o deploy (`docker compose up -d` no servidor). Sem merge, produção continua nas imagens atuais. Se outra reconstrução sair antes do merge, este PR é atualizado.')
+          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
             gh pr edit "$BRANCH" --body "$body"
           else
             gh pr create --head "$BRANCH" --base master --title "Adotar as imagens corrigidas da semana" --body "$body"
