@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Points docker-compose.yml at freshly published corrected images.
+# Usage: scripts/update-compose-images COMPOSE NAME=REF@DIGEST...
+#   NAME is nginx, certbot or openssl; REF@DIGEST is what images.yml pushed,
+#   e.g. openssl=ghcr.io/nerdifica/openssl:20261205-a1b5201-123-1@sha256:<64 hex>
+# Each name must match exactly one "image: ghcr.io/nerdifica/NAME:" line.
+# Exit 2 on bad arguments, 1 if the compose file does not look as expected.
+set -euo pipefail
+
+[ "$#" -ge 2 ] || { echo "usage: $0 COMPOSE NAME=REF@DIGEST..." >&2; exit 2; }
+compose=$1
+shift
+[ -f "$compose" ] || { echo "no such file: $compose" >&2; exit 2; }
+
+for arg in "$@"; do
+  name=${arg%%=*}
+  new=${arg#*=}
+  [[ "$name" =~ ^(nginx|certbot|openssl)$ ]] || { echo "unknown image: $name" >&2; exit 2; }
+  [[ "$new" =~ ^ghcr\.io/nerdifica/${name}:[0-9]{8}-[0-9a-f]{7}-[0-9]+-[0-9]+@sha256:[0-9a-f]{64}$ ]] ||
+    { echo "bad reference for $name: $new" >&2; exit 2; }
+  n=$(grep -cE "^ +image: ghcr\.io/nerdifica/${name}:" "$compose" || true)
+  [ "$n" = 1 ] || { echo "expected 1 image line for $name, found $n" >&2; exit 1; }
+done
+
+# Every argument was checked above, so the file is changed all or nothing.
+for arg in "$@"; do
+  name=${arg%%=*}
+  new=${arg#*=}
+  sed -i -E "s#^( +image: )ghcr\.io/nerdifica/${name}:[^[:space:]]+#\1${new}#" "$compose"
+done

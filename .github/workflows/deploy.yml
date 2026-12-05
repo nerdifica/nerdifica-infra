@@ -5,6 +5,9 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # images.yml dispatches this on its bot PR branch (GITHUB_TOKEN pushes do
+  # not start pull_request runs). Only validate runs: deploy needs a push.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.event_name == 'push' && 'deploy-infra' || format('ci-{0}', github.ref) }}
@@ -21,9 +24,9 @@ jobs:
       - name: Shell scripts
         run: |
           bash -n ensure-cert.sh scripts/nerdifica-deploy server/bootstrap.sh scripts/check-nginx.sh \
-            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue scripts/scan-image scripts/check-image tests/*.sh
+            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue scripts/scan-image scripts/check-image scripts/update-compose-images tests/*.sh
           shellcheck -S warning ensure-cert.sh scripts/nerdifica-deploy server/bootstrap.sh \
-            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue scripts/scan-image scripts/check-image tests/*.sh
+            scripts/audit-eval scripts/grade-check scripts/worst-grade scripts/zap-rc scripts/security-issue scripts/scan-image scripts/check-image scripts/update-compose-images tests/*.sh
       - name: Script tests
         run: bash tests/run.sh
       - name: actionlint (workflows and their shell snippets)
