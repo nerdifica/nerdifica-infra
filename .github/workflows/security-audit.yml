@@ -129,7 +129,13 @@ jobs:
             short="${name##*/}"
             rm -f trivy.json trivy.err
             rc=0
-            trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore \
+            # The rebuilt third-party images keep their own purl-scoped
+            # exceptions; api/site never see them.
+            case "$name" in
+              ghcr.io/nerdifica/nginx|ghcr.io/nerdifica/certbot|ghcr.io/nerdifica/openssl) ignorefile=.trivyignore-images.yaml ;;
+              *) ignorefile=.trivyignore ;;
+            esac
+            trivy image --severity CRITICAL,HIGH --ignore-unfixed --ignorefile "$ignorefile" \
               --exit-code 1 --format json --output trivy.json "$ref" > /dev/null 2> trivy.err || rc=$?
             if [ "$rc" -eq 0 ]; then
               echo "- $short: sem achados" >> "$GITHUB_STEP_SUMMARY"

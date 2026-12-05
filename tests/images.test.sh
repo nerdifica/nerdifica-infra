@@ -55,6 +55,9 @@ else
   assert_eq "compose images pinned by digest" "" "$unpinned"
 fi
 assert_contains "ignore file is scoped to the rebuilt images" "$(<"$ROOT/scripts/scan-image")" "--ignorefile .trivyignore-images.yaml"
+audit_yml="$(<"$ROOT/.github/workflows/security-audit.yml")"
+assert_contains "audit uses the image exceptions only for the rebuilt images" "$audit_yml" "ghcr.io/nerdifica/nginx|ghcr.io/nerdifica/certbot|ghcr.io/nerdifica/openssl) ignorefile=.trivyignore-images.yaml ;;"
+assert_contains "audit keeps .trivyignore for everything else" "$audit_yml" "*) ignorefile=.trivyignore ;;"
 assert_not_contains "audit ignore file has no pip exception" "$(<"$ROOT/.trivyignore")" "CVE-2025-47273"
 assert_contains "repository guard" "$yml" "github.repository == 'nerdifica/nerdifica-infra'"
 assert_contains "version check before push" "$yml" 'scripts/check-image "$NAME" "$ref"'

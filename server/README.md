@@ -105,9 +105,10 @@ setuptools) são cópias embutidas no pip (`pip/_vendor`); atualizar o pip para 
 versão fixada no Dockerfile as substitui. O que o pip ainda embute de
 vulnerável (setuptools 70.3.0, CVE-2025-47273, só em `pkg_resources`, nunca
 chamado) está em `.trivyignore-images.yaml`, restrito por purl a
-`pkg:pypi/setuptools@70.3.0` e com validade 2027-03-04; esse arquivo só é lido
-por `scripts/scan-image`, então o `security-audit` (que lê `.trivyignore`) não
-herda a exceção para api/site. O pin `pip==26.3` é atualizado à mão: o
+`pkg:pypi/setuptools@70.3.0` e com validade 2027-03-04; esse arquivo é lido
+por `scripts/scan-image` e, só para `ghcr.io/nerdifica/{nginx,certbot,openssl}`,
+pelo `security-audit`; api/site continuam escaneadas com `.trivyignore`, então
+não herdam a exceção. O pin `pip==26.3` é atualizado à mão: o
 Dependabot não enxerga pacotes pip dentro de um `RUN`. O scan falha quando um
 achado novo aparecer, e é o sinal para subir o pin e rever a exceção.
 
