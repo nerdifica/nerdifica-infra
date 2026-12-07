@@ -15,6 +15,8 @@
 #   audit                      read-only security report (KEY=VALUE lines):
 #                              no lock, no writes, reads only API_TAG/SITE_TAG
 #                              from .env; takes no argument
+# The weekly audit uses its own key (server/audit_ed25519.pub), whose
+# authorized_keys line forces `audit` itself: that key can do nothing else.
 set -euo pipefail
 umask 022
 
@@ -100,6 +102,8 @@ run_audit() {
   forced="$(count_keys /home/deploy/.ssh/authorized_keys '^command="sudo -n /usr/local/sbin/nerdifica-deploy')"
   emit AUTHORIZED_KEYS_DEPLOY "$total"
   emit DEPLOY_KEY_FORCED "$([ "$total" -ge 1 ] && [ "$forced" = "$total" ] && echo 1 || echo 0)"
+  # The weekly audit key: sshd runs `audit` whatever the client asks for.
+  emit AUDIT_KEY_FORCED "$(count_keys /home/deploy/.ssh/authorized_keys '^command="sudo -n /usr/local/sbin/nerdifica-deploy audit",restrict ssh-ed25519 ')"
 
   if [ -f /var/run/reboot-required ]; then
     emit REBOOT_REQUIRED 1

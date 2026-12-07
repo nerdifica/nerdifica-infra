@@ -29,9 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     # Two attempts of up to 12 min plus the 120 s wait for a running deploy.
     timeout-minutes: 30
-    # Same secrets as the deploy job, but this is not a deployment.
+    # Own environment (master only): it holds the audit key, never the deploy
+    # key. On the server that key is forced to `audit`, so a leak exposes the
+    # read-only report and nothing else.
     environment:
-      name: production
+      name: audit
       deployment: false
     permissions:
       contents: read
@@ -44,15 +46,15 @@ jobs:
           persist-credentials: false
       - name: Audit over SSH (pinned host key)
         env:
-          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.AUDIT_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.AUDIT_KNOWN_HOSTS }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/audit_key && chmod 600 ~/.ssh/audit_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           run_audit() {
-            timeout 12m ssh -i ~/.ssh/deploy_key -o HostKeyAlias=nerdifica-prod \
+            timeout 12m ssh -i ~/.ssh/audit_key -o HostKeyAlias=nerdifica-prod \
               -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30 \
               "deploy@$DEPLOY_HOST" audit > audit.txt
           }

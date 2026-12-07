@@ -34,6 +34,13 @@ assert_eq "no \${{ }} of external data inside run blocks" "" "$bad"
 # docker images are pinned by digest
 nodigest=$(grep -E 'docker run|ghcr.io/(zaproxy|testssl)|rhysd/actionlint' "$SA" | grep -E 'ghcr.io/(zaproxy|testssl)' | grep -v '@sha256:' || true)
 assert_eq "third-party images pinned by digest" "" "$nodigest"
+# the audit never sees the deploy key: own environment, own forced key
+assert_contains "audit job uses the audit environment" "$yml" $'environment:
+      name: audit
+'
+assert_contains "audit job reads the audit key" "$yml" 'secrets.AUDIT_SSH_KEY'
+assert_not_contains "audit job never reads the deploy key" "$yml" 'DEPLOY_SSH_KEY'
+assert_not_contains "audit job not in the production environment" "$yml" 'name: production'
 assert_contains "server job only runs from master" "$yml" "if: \${{ github.ref == 'refs/heads/master' }}"
 assert_contains "public summary table" "$yml" "scripts/audit-eval --public"
 assert_not_contains "trivy output is not printed" "$yml" "cat trivy"
