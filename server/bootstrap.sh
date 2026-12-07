@@ -5,6 +5,8 @@
 #   sudo [API_TAG=<sha> SITE_TAG=<sha>] server/bootstrap.sh <deploy_pubkey_file> [<admin_pubkey_file>]
 #
 # - deploy_pubkey_file: public key of the CI deploy key (forced command).
+# - server/audit_ed25519.pub (in the repo): key of the weekly security audit,
+#                       added to deploy with a command forced to `audit`.
 # - admin_pubkey_file:  optional personal key appended to ubuntu's
 #                       authorized_keys (existing keys are kept; removing the
 #                       old Lightsail default key is a separate, manual step).
@@ -50,8 +52,13 @@ passwd -l deploy > /dev/null
 install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
 key="$(grep -E '^ssh-ed25519 ' "$DEPLOY_PUB" | head -n1)"
 [ -n "$key" ] || { echo "deploy key must be ssh-ed25519"; exit 1; }
-printf 'command="sudo -n /usr/local/sbin/nerdifica-deploy \\"$SSH_ORIGINAL_COMMAND\\"",restrict %s\n' "$key" \
-  > /home/deploy/.ssh/authorized_keys
+audit_key="$(grep -E '^ssh-ed25519 ' "$HERE/audit_ed25519.pub" | head -n1)"
+[ -n "$audit_key" ] || { echo "server/audit_ed25519.pub must hold an ssh-ed25519 key"; exit 1; }
+{
+  printf 'command="sudo -n /usr/local/sbin/nerdifica-deploy \\"$SSH_ORIGINAL_COMMAND\\"",restrict %s\n' "$key"
+  # The audit key ignores what the client asks for: it can only run `audit`.
+  printf 'command="sudo -n /usr/local/sbin/nerdifica-deploy audit",restrict %s\n' "$audit_key"
+} > /home/deploy/.ssh/authorized_keys
 chown deploy:deploy /home/deploy/.ssh/authorized_keys
 chmod 0600 /home/deploy/.ssh/authorized_keys
 install -m 0755 -o root -g root "$REPO/scripts/nerdifica-deploy" /usr/local/sbin/nerdifica-deploy

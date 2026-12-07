@@ -19,8 +19,10 @@ sudo API_TAG=<sha> SITE_TAG=<sha> server/bootstrap.sh <deploy_key.pub> [<admin_k
 | (pacote apt `lynis`) | instalado pelo `bootstrap.sh` | scanner de segurança executado pela `audit` semanal (pacote do Ubuntu, sem repositório extra) |
 | `sudoers-nerdifica-deploy` | `/etc/sudoers.d/nerdifica-deploy` | `deploy` só pode executar `/usr/local/sbin/nerdifica-deploy` |
 
-O script também cria o usuário `deploy` (senha bloqueada, comando forçado
-`sudo -n /usr/local/sbin/nerdifica-deploy "$SSH_ORIGINAL_COMMAND"`), ativa o ufw (entrada só nas portas 22,
+O script também cria o usuário `deploy` (senha bloqueada) com duas chaves no `authorized_keys`: a de deploy
+(comando forçado `sudo -n /usr/local/sbin/nerdifica-deploy "$SSH_ORIGINAL_COMMAND"`) e a da auditoria semanal
+(`server/audit_ed25519.pub`, comando forçado `sudo -n /usr/local/sbin/nerdifica-deploy audit`, que ignora o
+que o cliente pede). Também ativa o ufw (entrada só nas portas 22,
 80 e 443), deixa o `.env` da pilha legível só por root, torna os logs do nginx ilegíveis para o público e
 remove o usuário `ubuntu` do grupo `lxd` (não usado e equivalente a root).
 
@@ -44,6 +46,16 @@ do `.env` apenas `API_TAG` e `SITE_TAG` e imprime linhas `CHAVE=VALOR` (ufw, fai
 sshd, contêineres e digests das imagens, atualizações pendentes, disco/memória, índice do Lynis), terminando
 em `AUDIT_END=1`. Não aceita argumento (`audit x` é recusado).
 
+A auditoria semanal usa a própria chave, guardada no ambiente `audit` do nerdifica-infra (liberado apenas
+para `master`, segredos `AUDIT_SSH_KEY` e `AUDIT_KNOWN_HOSTS`, variável `DEPLOY_HOST`). O job não entra no
+ambiente `production`, então nunca recebe a chave de deploy; e, se a chave do audit vazar, ela só consegue
+gerar o relatório somente leitura. O `audit-eval` exige exatamente essas duas chaves em `deploy`
+(`AUTHORIZED_KEYS_DEPLOY=2`, `DEPLOY_KEY_FORCED=1`, `AUDIT_KEY_FORCED=1`).
+
+Para trocar a chave do audit: gere uma ed25519 nova, troque `server/audit_ed25519.pub`, troque a linha
+`...nerdifica-deploy audit",restrict` em `/home/deploy/.ssh/authorized_keys` (ou rode o `bootstrap.sh` de novo)
+e atualize o segredo `AUDIT_SSH_KEY` do ambiente `audit`.
+
 Para trocar a chave de deploy: gere uma nova chave ed25519, rode o `bootstrap.sh` de novo com a chave
 pública nova e atualize o segredo `DEPLOY_SSH_KEY` (e, se o servidor mudar, `DEPLOY_KNOWN_HOSTS` e a variável `DEPLOY_HOST`) do ambiente `production` em nerdifica-infra,
 nerdifica-api e nerdifica-site.
@@ -54,7 +66,7 @@ nerdifica-api e nerdifica-site.
 
 | Job | O que verifica |
 |---|---|
-| `server` | executa `audit` por SSH (mesma chave e mesma chave de host do deploy) e avalia com `scripts/audit-eval`; informa os digests das imagens em uso |
+| `server` | executa `audit` por SSH (chave própria, forçada a `audit`, e a mesma chave de host do deploy) e avalia com `scripts/audit-eval`; informa os digests das imagens em uso |
 | `images` | Trivy exatamente nesses digests: CRITICAL/HIGH com correção disponível |
 | `zap` | baseline passivo do OWASP ZAP em https://nerdifica.com/pt-br |
 | `tls` | nota A ou melhor no SSL Labs (testssl.sh se a API estiver fora) e B+ com pontuação >= 80 no Mozilla Observatory (`scripts/grade-check`) |
