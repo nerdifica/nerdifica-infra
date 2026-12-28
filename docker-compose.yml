@@ -69,7 +69,7 @@ services:
   # ssl_certificate file) and crash-loops under `restart: unless-stopped`.
   cert-init:
     <<: *hardening
-    image: ghcr.io/nerdifica/openssl:20261215-01040a1-49634643829-1@sha256:15f34403e97c1f8d23583975bcff35b212a47df4bb0661f39a4f78a5894644f5
+    image: ghcr.io/nerdifica/openssl:20261228-c715b9c-52308345376-1@sha256:556ce27626a182633910bd230974fca2bbde3565ebd78c96d5fc9a4371e2b65e
     cap_add:
       - DAC_OVERRIDE
     mem_limit: 64m
@@ -84,7 +84,7 @@ services:
 
   nginx:
     <<: *hardening
-    image: ghcr.io/nerdifica/nginx:20261215-01040a1-49634643829-1@sha256:9e03c18b0d4772a1da4ef4b5e0196d0090a8fed36b232b506f5735a01583fa20
+    image: ghcr.io/nerdifica/nginx:20261228-c715b9c-52308345376-1@sha256:7aefb6fd17927e803ce973b33f98a2bb2f29ceaaeecd7c3386efd02698645019
     restart: unless-stopped
     # Master runs as root to bind 80/443 and read the certificates, workers
     # drop to the nginx user. Everything else stays dropped.
@@ -154,7 +154,7 @@ services:
 
   certbot:
     <<: *hardening
-    image: ghcr.io/nerdifica/certbot:20261215-01040a1-49634643829-1@sha256:bb8d287629e49825a1d79909624a76ac16e18f59795b596f8ca48721e8f7f760
+    image: ghcr.io/nerdifica/certbot:20261228-c715b9c-52308345376-1@sha256:c3507b89f3f77c2ca5b262391e2a233c24af708cdd2a04601d0bcecf801b6a51
     restart: unless-stopped
     cap_add:
       - CHOWN
